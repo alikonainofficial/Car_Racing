@@ -11,12 +11,13 @@
 
   var coarse = Arcade.touch.isCoarse(), portrait = coarse && innerHeight > innerWidth;
   var W = portrait ? 720 : 1280, H = portrait ? 960 : 720;
-  var ctx = Arcade.init({ game: 'racing', title: 'Car Racing', width: W, height: H, onRestart: restart, onPauseChange: onPause });
+  document.getElementById('gameCanvas').getContext('2d', { alpha: false }); // nothing shines through: cheaper to put on screen
+  Arcade.init({ game: 'racing', title: 'Car Racing', width: W, height: H, onRestart: restart, onPauseChange: onPause });
   UI.init();
   document.documentElement.style.setProperty('--ar', W / H);
 
   var pick = { track: 'coast-1', mode: 'race', level: 'gentle', car: 'comet', paint: 'crimson', ghost: 'best' };
-  var G = null, auto = false, hudK = 1;
+  var G = null, auto = false, hudK = 1, detail = 2, fixed = false, clock = 0;
 
   // ------------------------------------------------------------------ controls
   var KEYS = [
@@ -75,7 +76,7 @@
   }
   function addPlayer(name, car, paint, u, side, who) {
     var c = addCar(name, car, paint, u, side); c.st = 0; c.who = who; c.player = true;
-    G.players.push(c); G.cams.push({ x: c.x, y: c.y, lx: 0, ly: 0, zoom: 1 });
+    G.players.push(c); G.cams.push({ x: c.x, y: c.y, lx: Math.cos(c.a) * 120, ly: Math.sin(c.a) * 120, zoom: 1 });
   }
 
   // wait: seconds of countdown
@@ -89,7 +90,7 @@
       var s = slot(5); addPlayer('You', pick.car, ART.PAINT[pick.paint], s[0], s[1]);
     }
     document.documentElement.style.setProperty('--page', PAGE[T.world]);
-    SCENE.prepare(T); UI.close(); document.body.classList.remove('cr-menu');
+    SCENE.warm(T, view(0), wait > 1 || !T.scene ? 1e9 : 0); UI.close(); document.body.classList.remove('cr-menu');
   }
   // Your best lap is the ghost. Before there is one, or if you ask for it, it is the next medal you need.
   function haunt(T) {
@@ -110,7 +111,11 @@
     if (!auto) G.players.forEach(function (p) { p.st = 0; if (PHYSICS.launch(p, p.gasAt)) say(p, 'Perfect start', '#8affc8'); });
   }
 
-  function think(c) {
+  // The part of the canvas that player i sees
+  function view(i) { var n = G ? Math.max(1, G.players.length) : 1; return { x: i * W / n, y: 0, w: W / n, h: H }; }
+
+  function think(c) { return (c.inp = wish(c)); }
+  function wish(c) {
     if (c.brain) return DRIVER.think(c.brain, c, G.T, G.t, G.cars);
     if (c.done || auto) return DRIVER.think(c.bot || (c.bot = DRIVER.brain({ seed: 5 * 3.7 + 1 })), c, G.T, G.t, G.cars);
     return read(c);
@@ -127,7 +132,7 @@
     });
     if (G.rec && !p0.done || G.fresh) point(p0);
     PHYSICS.interact(G.cars, G.T);
-    G.cars.forEach(function (c) { EFFECTS.follow(G.fx, c); c.events.forEach(function (e) { happened(c, e); }); });
+    G.cars.forEach(function (c) { EFFECTS.follow(G.fx, c); pose(c); c.events.forEach(function (e) { happened(c, e); }); });
     EFFECTS.age(G.fx);
     G.t += DT;
   }
@@ -145,6 +150,15 @@
     }
   }
   function signed(d) { return (d < 0 ? '−' : '+') + Math.abs(d).toFixed(2); }
+
+  // How the body sits: it rolls outwards in a corner, by a pixel or two, and the front wheels follow the steering
+  function pose(c) {
+    var i = c.inp || {}, roll = Math.max(-2, Math.min(2, (c.drift ? c.drift * -1.6 : 0) - (i.steer || 0) * c.f / 620 * 1.5));
+    c.roll = (c.roll || 0) + (roll - (c.roll || 0)) * 0.08;
+    var turn = c.drift ? -c.slip * 1.6 + (i.steer || 0) * 0.3 : (i.steer || 0); c.wheel = (c.wheel || 0) + (Math.max(-1, Math.min(1, turn)) - (c.wheel || 0)) * 0.14;
+    c.squash = Math.max(0, (c.squash || 0) - DT / 0.22);
+    c.events.forEach(function (e) { if (e.type === 'land') c.squash = 1; });
+  }
 
   function lapDone(c) {
     if (c.done) return;
@@ -185,25 +199,38 @@
   // Look about 0.4 s of travel ahead and pull back with speed. Only the lead is eased, so the car itself never swims.
   function follow(c, m, dt) {
     var b = blend(c), sp = Math.hypot(c.vx, c.vy), k = Math.min(1, 620 / Math.max(1, sp)) * 0.40, e = 1 - Math.exp(-dt * 2.6);
-    m.lx += (c.vx * k - m.lx) * e; m.ly += (c.vy * k * 0.8 - m.ly) * e;
+    if (G.count > 0) { m.lx = Math.cos(c.a) * 120; m.ly = Math.sin(c.a) * 120; } // on the grid: show the lamps at the line
+    else { m.lx += (c.vx * k - m.lx) * e; m.ly += (c.vy * k * 0.8 - m.ly) * e; }
     var want = 1 - Math.min(1, sp / 640) * 0.20 - (c.boosting ? 0.03 : 0);
     m.zoom += (want - m.zoom) * (1 - Math.exp(-dt * 1.6));
     m.x = b.x + m.lx; m.y = b.y + m.ly;
   }
 
-  function draw(c) {
+  // If frames come too slowly, show less: first half the weather and smoke, then no glows.
+  var slow = { n: 0, work: 0, gap: 0, last: 0 };
+  function pace(work) {
+    var now = performance.now(), gap = now - slow.last; slow.last = now; if (gap > 250 || fixed) { slow.n = slow.work = slow.gap = 0; return; }
+    slow.n++; slow.work += work; slow.gap += gap; if (slow.n < 60) return;
+    if (detail > 0 && (slow.work / 60 > 14 || slow.gap / 60 > 22)) detail--;
+    slow.n = slow.work = slow.gap = 0;
+  }
+
+  function draw(c, dt) {
+    var t0 = performance.now();
     pollPads();
     if (!G) return;
-    var n = G.players.length, vw = W / n;
-    var cars = G.cars.map(function (k) { var b = blend(k); return { x: b.x, y: b.y, z: b.z, a: b.a, shape: k.shape, paint: k.paint, tier: k.drift ? PHYSICS.tierOf(k.charge) : 0, boosting: k.boosting, blink: k.safe > 0 && Math.floor(G.clock * 8) % 2 === 1 }; }).filter(function (k) { return !k.blink; });
+    if (!Arcade.isPaused()) clock += Math.min(0.05, dt || 0); // for scenery and weather; the tide goes by race time
+    var n = G.players.length;
+    var cars = G.cars.map(function (k) { var b = blend(k); return { x: b.x, y: b.y, z: b.z, a: b.a, shape: k.shape, paint: k.paint, tier: k.drift ? PHYSICS.tierOf(k.charge) : 0, boosting: k.boosting, brake: G.count > 0 || !!(k.inp && k.inp.brake), steer: k.wheel, roll: k.roll, squash: k.squash, blink: k.safe > 0 && Math.floor(G.clock * 8) % 2 === 1 }; }).filter(function (k) { return !k.blink; });
     var gh = G.ghost && G.state !== 'menu' && G.ghost.at(G.t); G.seen = gh || null;
     if (gh) { var q = G.players[0]; cars.unshift({ x: gh.x, y: gh.y, z: 0, a: gh.a, shape: G.ghost.car, paint: G.ghost.paint, ghost: true, fade: 0.5 * Math.min(1, Math.max(0, (Math.hypot(gh.x - q.x, gh.y - q.y) - 14) / 70)) }); }
     G.players.forEach(function (p, i) {
-      var v = { x: i * vw, y: 0, w: vw, h: H }, cam = { x: G.cams[i].x, y: G.cams[i].y, zoom: G.cams[i].zoom };
-      SCENE.clampCam(G.T, cam, v); SCENE.draw(c, v, cam, G.T, cars, G.t, G.fx);
+      var v = view(i), cam = { x: G.cams[i].x, y: G.cams[i].y, zoom: G.cams[i].zoom };
+      SCENE.clampCam(G.T, cam, v); G.fx.race = G.t; G.fx.count = G.count; G.fx.go = G.clock - G.go; SCENE.draw(c, v, cam, G.T, cars, clock, G.fx, detail);
       if (G.state !== 'menu') hud(c, v, p);
     });
     if (G.state !== 'menu') map(c);
+    pace(performance.now() - t0);
   }
 
   // ------------------------------------------------------------------ HUD
@@ -227,9 +254,9 @@
     var bw = 268 * Math.min(k, 1.25), bx = v.x + v.w / 2 - bw / 2 - (portrait ? 60 : 0), by = H - 44;
     c.fillStyle = 'rgba(18,12,30,.7)'; c.beginPath(); c.roundRect(bx, by, bw, 22, 11); c.fill();
     c.fillStyle = p.boosting ? '#fff' : p.tank >= PHYSICS.TANK_MIN ? '#5fd6ff' : '#4a6a8a'; c.beginPath(); c.roundRect(bx + 4, by + 4, Math.max(14, (bw - 8) * p.tank), 14, 7); c.fill();
-    var mid = v.x + v.w / 2, big = portrait ? 250 : 132;
-    if (G.count > 0) { text(c, String(Math.ceil(G.count)), mid, big, 120, '#ffd58a', 'center'); return; }
-    if (G.clock - G.go < 0.7) text(c, 'Go!', mid, big, 110, '#8affc8', 'center');
+    var mid = v.x + v.w / 2, big = portrait ? 250 : 132, low = Math.sin(p.a) < -0.4 ? H - 96 : big; // on the side the cars are not heading for
+    if (G.count > 0) { text(c, String(Math.ceil(G.count)), mid, low, 110, '#ffd58a', 'center'); return; }
+    if (G.clock - G.go < 0.7) text(c, 'Go!', mid, low, 100, '#8affc8', 'center');
     if (p.wrong > 0.6) { text(c, 'Wrong way', mid, big, 54, '#ff8f7a', 'center'); return; }
     if (G.clock - G.go >= 0.7 && G.state === 'race') G.msgs.forEach(function (m) { if (m.c === p && (G.clock - m.at < 1.2 || p.done)) text(c, m.text, v.x + v.w / 2, portrait ? 22 + 126 * k : 64, 38 * k, m.col, 'center'); });
   }
@@ -294,6 +321,8 @@
     debug: function () { return G; },
     goto: function (track, mode, level, wait) { pick.track = track; if (mode) pick.mode = mode; if (level) pick.level = level; start(); G.count = wait || 0; G.go = -9; return G; },
     auto: function (v) { auto = !!v; },
+    frame: function (c) { draw(c, 0); },
+    detail: function (d) { if (d != null) { detail = d; fixed = true; } return detail; },
     run: function (s) { for (var i = 0; i < Math.round(s * 60); i++) update(1 / 60); return G; }
   };
   showMenu(); Arcade.loop(update, draw);

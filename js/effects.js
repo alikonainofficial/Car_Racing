@@ -10,9 +10,10 @@
   function create(T) { return { T: T, marks: [], puffs: [] }; }
 
   function puff(F, k, a, r, col) {
+    var hang = F.T.world === 'desert' && col ? 2.4 : 0.8; // dust hangs in the desert air
     F.puffs.push({ x: k.x - Math.cos(k.a) * 34 + (Math.random() - 0.5) * 22, y: k.y - Math.sin(k.a) * 34 + (Math.random() - 0.5) * 22,
-      vx: k.vx * 0.2 + (Math.random() - 0.5) * 40, vy: k.vy * 0.2 + (Math.random() - 0.5) * 40, r: r, a: a, a0: a, t: 0, life: 0.7, c: col || '255,240,222' });
-    if (F.puffs.length > 160) F.puffs.shift();
+      vx: k.vx * 0.2 + (Math.random() - 0.5) * 40, vy: k.vy * 0.2 + (Math.random() - 0.5) * 40, r: r, a: a, a0: a, t: 0, life: hang, c: col || '255,240,222' });
+    if (F.puffs.length > 190) F.puffs.shift();
   }
 
   // Once per car per step, after PHYSICS.step
@@ -22,9 +23,11 @@
       if (k.tr) w.forEach(function (p, i) { if (Math.hypot(p[0] - k.tr[i][0], p[1] - k.tr[i][1]) > 14) { F.marks.push([k.tr[i][0], k.tr[i][1], p[0], p[1], 0.34]); k.tr[i] = p; } });
       else k.tr = w;
       if (F.marks.length > 1400) F.marks.splice(0, 60);
-      if (Math.random() < 0.28) puff(F, k, 0.42, 16);
+      if (Math.random() < 0.28) { if (F.T.world === 'snow' || F.T.world === 'desert') puff(F, k, 0.45, 15, DIRT[F.T.world]); else puff(F, k, F.T.light === 'rain' ? 0.24 : 0.36, 15, F.T.light === 'rain' ? '170,200,255' : null); }
     } else k.tr = null;
-    if (Math.abs(k.d) > F.T.half && k.f > 160 && !k.z && Math.random() < 0.3) puff(F, k, 0.5, 18, DIRT[F.T.world]);
+    var off = Math.abs(k.d) > F.T.half || k.surface === 'sand' || k.surface === 'packed' || k.surface === 'snow';
+    if (off && k.f > 160 && !k.z && Math.random() < 0.3) puff(F, k, 0.42, 17, DIRT[F.T.world]);
+    else if ((k.surface === 'puddle' || k.surface === 'tide') && k.f > 160 && Math.random() < 0.4) puff(F, k, 0.4, 14, '205,235,255');
   }
 
   function event(F, k, e) {
