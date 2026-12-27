@@ -108,6 +108,6 @@
     project.back(c); c.globalAlpha = 1;
   }
 
-  root.ART = { rng: rng, mix: mix, canvas: canvas, SHAPE: SHAPE, slices: slices, drawCar: drawCar, drawBeams: drawBeams,
+  root.ART = { BRICK: BRICK, rng: rng, mix: mix, canvas: canvas, SHAPE: SHAPE, slices: slices, drawCar: drawCar, drawBeams: drawBeams,
     PAINT: { crimson: '#e8372c', teal: '#1fb5b0', amber: '#f4b52e', violet: '#7b57d1', ember: '#d9643a', lime: '#8fbf4a', ink: '#2b2d42', pearl: '#e9e4f0', rose: '#ec5f92', cobalt: '#2f62d9' } };
 })(typeof window !== 'undefined' ? window : globalThis);

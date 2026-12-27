@@ -1,13 +1,15 @@
 /*
  * game.js — the state machine, the loop, the camera and the picture-in-front (HUD).
- * States: menu → race → result. Rules live in physics.js, drivers in driver.js, drawing in scene.js.
+ * States: menu (over a live race of the rivals, G.demo) → race → result. Rules live in physics.js, drivers in driver.js,
+ * drawing in scene.js, screens in ui.js, stars and saves in progress.js.
  */
 (function () {
   'use strict';
   var DT = PHYSICS.DT, store = Arcade.store, input = Arcade.input;
   var FONT = '"Pixelify Sans", "Silkscreen", "Courier New", monospace';
   var PAGE = { coast: '#0d2530', city: '#12101f', snow: '#1a2740', desert: '#2b1416' };
-  var LEVEL = { gentle: 'Gentle', normal: 'Normal', fierce: 'Fierce' }, MODE = { race: 'Race', trial: 'Time trial', two: 'Two players' };
+  var LEVEL = { gentle: 'Gentle', normal: 'Normal', fierce: 'Fierce' };
+  var RULE = { 'coast-1': 'Wide bends at sunset. The place to learn drifting.', 'coast-2': 'The tide floods half the road for 3.5 s of every 8.', 'city-1': 'Fast and narrow between the lights.', 'city-2': 'Rain. Slides run longer, and longer still in the puddles.', 'snow-1': 'The blue patches are ice, with hardly any grip. Be smooth.', 'snow-2': 'Twice the road runs right across the frozen lake.', 'desert-1': 'Ramps over soft sand, and shortcuts of packed dirt.', 'desert-2': 'Dust, timber and one long jump.' };
 
   var coarse = Arcade.touch.isCoarse(), portrait = coarse && innerHeight > innerWidth;
   var W = portrait ? 720 : 1280, H = portrait ? 960 : 720;
@@ -16,9 +18,10 @@
   UI.init();
   document.documentElement.style.setProperty('--ar', W / H);
 
-  var pick = { track: 'coast-1', mode: 'race', level: 'gentle', car: 'comet', paint: 'crimson', ghost: 'best', car2: 'comet', field: 'yes' };
+  // What the player has chosen. car, paint, trim and level are kept in the save; the rest lasts as long as the page.
+  var saved = PROGRESS.load(), set = saved.settings, pick = { track: 'coast-1', mode: 'race', level: saved.level, car: saved.car, paint: saved.paint, trim: saved.trim, ghost: 'best', car1: 'comet', car2: 'comet', field: 'yes' };
+  function keep() { ['car', 'paint', 'trim', 'level'].forEach(function (k) { saved[k] = pick[k]; }); PROGRESS.save(); }
   var match = null; // two players: { wins: [0, 0], race: 1 }
-  var volume = { music: 0.8, engines: 0.7, effects: 0.9 };
   var losses = {}; // in a row, for each track
   var G = null, auto = false, hudK = 1, detail = 2, fixed = false, clock = 0;
 
@@ -66,50 +69,68 @@
     var sets = p.who == null ? KEYS : [KEYS[p.who]], g = padInput(p.who == null ? pads : pads.length === 1 ? (p.who ? pads : []) : pads.slice(p.who, p.who + 1)), h = p.who ? {} : UI.hold;
     var want = (on(sets, 'right') || h.right ? 1 : 0) - (on(sets, 'left') || h.left ? 1 : 0) + g.steer;
     p.st += (Math.max(-1, Math.min(1, want)) - p.st) * Math.min(1, DT * 14);
+    var steer = Math.abs(p.st) < 0.02 ? 0 : p.st; if (set.help && !p.drift && p.f > 150) steer = Math.max(-1, Math.min(1, steer + pull(p)));
     var brake = on(sets, 'brake') || g.brake || !!h.brake;
-    return { gas: on(sets, 'gas') || g.gas || (hands === 'touch' && !brake), brake: brake, steer: Math.abs(p.st) < 0.02 ? 0 : p.st, drift: on(sets, 'drift') || g.drift || !!h.drift, boost: on(sets, 'boost') || g.boost || !!h.boost };
+    return { gas: on(sets, 'gas') || g.gas || (hands === 'touch' && !brake), brake: brake, steer: steer, drift: on(sets, 'drift') || g.drift || !!h.drift, boost: on(sets, 'boost') || g.boost || !!h.boost };
   }
 
+  // Steering help: a gentle hand towards the racing line, never more than a third of the wheel
+  function pull(p) { var L = DRIVER.line(G.T), i = (p.i + Math.round((60 + p.f * 0.4) / G.T.ds)) % G.T.n, a = Math.atan2(L.y[i] - p.y, L.x[i] - p.x) - p.a; return Math.max(-0.33, Math.min(0.33, Math.atan2(Math.sin(a), Math.cos(a)) * 1.8)); }
+
   // ------------------------------------------------------------------ a race
+  function look(car, paint, trim) { return paint === 'one' ? { shape: car, paint: ART.BRICK, livery: '1.0', trim: trim || '' } : { shape: car, paint: ART.PAINT[paint] || ART.PAINT.crimson, livery: '', trim: trim || '' }; }
+  // paint: a colour, or what look() gives
   function addCar(name, car, paint, u, side) {
     var c = PHYSICS.spawn(G.T, PHYSICS.CARS[car], u, side);
-    c.id = G.cars.length; c.name = name; c.shape = car; c.paint = paint; c.done = 0;
+    c.id = G.cars.length; c.name = name; c.shape = car; c.paint = paint.paint || paint; c.livery = paint.livery || ''; c.trim = paint.trim || ''; c.done = 0; c.laps = [];
     c.px = c.x; c.py = c.y; c.pz = 0; c.pa = c.a; // where it was one step ago, for blending
     G.cars.push(c); return c;
   }
   function addPlayer(name, car, paint, u, side, who) {
-    var c = addCar(name, car, paint, u, side); c.st = 0; c.who = who; c.player = true; c.shown = { place: 0, flip: -9, up: true, tank: 0, gain: -9, rush: 0 }; c.stats = { now: 0, drift: 0, near: 0, passes: 0, violet: false, last: false };
+    var c = addCar(name, car, paint, u, side); c.st = 0; c.who = who; c.player = true; watch(c);
+  }
+  function watch(c) {
+    c.shown = { place: 0, flip: -9, up: true, tank: 0, gain: -9, rush: 0 }; c.stats = { now: 0, drift: 0, near: 0, passes: 0, violet: false, last: false };
     G.players.push(c); G.cams.push({ x: c.x, y: c.y, lx: Math.cos(c.a) * 120, ly: Math.sin(c.a) * 120, zoom: 1 });
   }
 
+  function grid(T, i) { return [-(60 + (i >> 1) * 110 + (i % 2) * 55) / T.len, i % 2 ? 0.42 : -0.42]; }
+  function rivals(n, level, mine) { // a rival never wears the player's paint
+    DRIVER.RIVALS.slice(0, n).forEach(function (r, i) { var s = grid(G.T, i), c = addCar(r.name, r.car, r.paint === mine ? '#aab4c8' : r.paint, s[0], s[1]), st = DRIVER.styleFor(r, level); st.seed = i * 3.7 + 1; c.brain = DRIVER.brain(st); });
+  }
+  function world(T) { document.documentElement.style.setProperty('--page', PAGE[T.world]); }
+
+  // The race behind the menus: the rivals alone, for ever, seen from one of their cars
+  var later = 0;
+  function demo(id) {
+    var T = TRACKS.get(id); G = { demo: true, T: T, mode: 'race', level: 'normal', laps: 1e9, state: 'menu', cars: [], players: [], cams: [], order: [], msgs: [], count: 0, go: -9, t: 0, acc: 0, clock: 0, fx: EFFECTS.create(T) };
+    rivals(5, 'normal'); watch(G.cars[1]); world(T); SCENE.warm(T, view(0), 1e9); for (var i = 0; i < 300; i++) update(1 / 60); SOUND.scene(G);
+  }
+  function toDemo(id, wait) { clearTimeout(later); if (G && G.demo && G.T.id === id) return; if (!wait) { demo(id); return; } later = setTimeout(function () { if (G.state === 'menu') demo(id); }, wait); }
+
   // wait: seconds of countdown
   function begin(wait) {
-    var T = TRACKS.get(pick.track);
-    G = { T: T, mode: pick.mode, level: pick.level, laps: pick.mode === 'trial' ? 1 : 3, state: 'race', cars: [], players: [], cams: [], order: [], msgs: [], count: wait, t: 0, acc: 0, clock: 0, fx: EFFECTS.create(T) };
-    if (pick.mode === 'trial') { addPlayer('You', pick.car, ART.PAINT[pick.paint], -0.004, 0); haunt(T); }
+    clearTimeout(later); var cup = pick.mode === 'cup' ? PROGRESS.cup() : null; if (pick.mode === 'cup' && !cup) pick.mode = 'race'; if (cup) pick.track = PROGRESS.find(PROGRESS.CUPS, cup.id).tracks[cup.race];
+    var T = TRACKS.get(pick.track), mine = look(pick.car, pick.paint, pick.trim), level = cup ? cup.level : pick.level;
+    G = { T: T, cup: cup, mode: pick.mode, level: level, laps: pick.mode === 'trial' ? 1 : 3, state: 'race', cars: [], players: [], cams: [], order: [], msgs: [], count: wait, t: 0, acc: 0, clock: 0, fx: EFFECTS.create(T) };
+    if (pick.mode === 'trial') { addPlayer('You', pick.car, mine, -0.004, 0); haunt(T); }
     else {
-      var slot = function (i) { return [-(60 + (i >> 1) * 110 + (i % 2) * 55) / T.len, i % 2 ? 0.42 : -0.42]; };
-      var two = pick.mode === 'two', n = two ? (pick.field === 'yes' ? 4 : 0) : 5;
-      DRIVER.RIVALS.slice(0, n).forEach(function (r, i) { var s = slot(i), c = addCar(r.name, r.car, r.paint, s[0], s[1]), st = DRIVER.styleFor(r, pick.level); st.seed = i * 3.7 + 1; c.brain = DRIVER.brain(st); });
-      var s = slot(n), q = slot(n + 1); if (two) { addPlayer('Player 1', pick.car, ART.PAINT.crimson, s[0], s[1], 0); addPlayer('Player 2', pick.car2, ART.PAINT.cobalt, q[0], q[1], 1); } else addPlayer('You', pick.car, ART.PAINT[pick.paint], s[0], s[1]);
+      var two = pick.mode === 'two', n = two ? (pick.field === 'yes' ? 4 : 0) : 5, s = grid(T, n), q = grid(T, n + 1);
+      rivals(n, level, two ? null : mine.paint);
+      if (two) { addPlayer('Player 1', pick.car1, ART.PAINT.crimson, s[0], s[1], 0); addPlayer('Player 2', pick.car2, ART.PAINT.cobalt, q[0], q[1], 1); } else addPlayer('You', pick.car, mine, s[0], s[1]);
     }
-    document.documentElement.style.setProperty('--page', PAGE[T.world]);
-    SCENE.warm(T, view(0), wait > 1 || !T.scene ? 1e9 : 0); UI.close(); document.body.classList.remove('cr-menu'); SOUND.scene(G); SOUND.again();
+    world(T); SCENE.warm(T, view(0), wait > 1 || !T.scene ? 1e9 : 0); UI.close(); document.body.classList.remove('cr-menu', 'cr-home'); SOUND.scene(G); SOUND.again();
   }
   // Your best lap is the ghost. Before there is one, or if you ask for it, it is the next medal you need.
   function haunt(T) {
     var best = GHOST.load(T.id), next = Math.min(3, best ? GHOST.medalFor(T, best.time) : 0);
     G.best = best; G.next = next; G.rec = GHOST.recorder();
-    if (best && pick.ghost === 'best') { G.ghost = GHOST.player(best); G.ghost.paint = ART.PAINT[best.paint] || ART.PAINT.crimson; G.ghost.name = 'Your best'; }
+    if (best && pick.ghost === 'best') { G.ghost = GHOST.player(best); var l = look(best.car, best.paint); G.ghost.paint = l.paint; G.ghost.livery = l.livery; G.ghost.name = 'Your best'; }
     else G.ghost = GHOST.medal(T, next);
-  }
-  function showSound(back) {
-    var row = function (label, key) { return { label: label, level: function () { return Math.round(volume[key] * 10); }, set: function (v) { volume[key] = v / 10; SOUND.volume(volume); if (key !== 'music') SOUND.fx(key === 'effects' ? 'tier' : 'bump', 2); } }; };
-    UI.menu({ title: 'Sound', backKey: 'KeyM', back: back, rows: [row('Music', 'music'), row('Engines', 'engines'), row('Effects', 'effects'), { label: 'Done', main: true, go: back }] });
   }
   function start() { input.down = {}; for (var k in UI.hold) UI.hold[k] = false; begin(3); Arcade.pause(false); }
   function fresh() { match = { wins: [0, 0], race: 1 }; start(); }
-  function restart() { if (G && G.state !== 'menu') begin(pick.mode === 'trial' ? 1 : 3); } // keys that are held stay held
+  function restart() { if (G && G.state !== 'menu') begin(G.mode === 'trial' ? 1 : 3); } // keys that are held stay held
 
   // Before GO: remember when each player last pressed the throttle. Touch drives by itself, so there the boost button counts.
   function waiting(dt) {
@@ -154,7 +175,7 @@
     G.gap = { d: d, at: G.clock };
     if (G.fresh) { // the finish
       G.fresh = false; G.lap = G.rec.done(p, p.done, p.shape, pick.paint);
-      G.medal = GHOST.medalFor(G.T, p.done); G.record = !G.best || p.done < G.best.time;
+      G.medal = GHOST.medalFor(G.T, p.done); G.got = PROGRESS.timed({ track: G.T.id, time: p.done, medal: G.medal, feats: p.stats.violet ? ['violet'] : [] }); G.record = !G.best || p.done < G.best.time;
       if (G.record) GHOST.save(G.T.id, G.lap);
       SOUND.finish(G.medal > 0 || G.record); if (G.medal) SOUND.fx('medal', G.medal);
       store.bumpPlays();
@@ -171,10 +192,17 @@
     c.events.forEach(function (e) { if (e.type === 'land') c.squash = 1; });
   }
 
+  // The moment you cross the line it counts, even if you restart at once.
+  function count(p) {
+    var s = p.stats, n = place(p), feats = []; if (s.violet) feats.push('violet'); if (s.near >= 5) feats.push('near'); if (n === 1 && s.last) feats.push('last'); if (G.order.some(function (o) { return o !== p && p.done - o.done < 0.25; })) feats.push('photo');
+    G.got = PROGRESS.raced({ track: G.T.id, place: n, level: G.level, feats: feats }); store.bumpPlays();
+  }
+
   function lapDone(c) {
     if (c.done) return;
+    c.laps.push(G.t + DT);
     if (c.lap >= G.laps) {
-      c.done = G.t + DT; G.order.push(c);
+      c.done = G.t + DT; G.order.push(c); var me = G.players[0], solo = G.mode === 'race' || G.mode === 'cup'; if (solo && c === me) count(me); else if (solo && me.done && c.done - me.done < 0.25) G.got.opened = G.got.opened.concat(PROGRESS.raced({ track: G.T.id, place: place(me), level: G.level, feats: ['photo'] }).opened);
       if (G.mode !== 'trial') c.ghost = true; // it drives on, but blocks nobody
       if (c.player) { SOUND.fx('finish', 0, side(c)); SOUND.fx('cheer'); if (G.mode !== 'trial' && G.players.every(function (p) { return p.done; })) SOUND.finish(G.players.length > 1 || G.order.length === 1); G.fresh = G.mode === 'trial'; say(c, G.mode === 'trial' ? c.done.toFixed(2) + ' s' : 'Finished ' + nth(G.order.length)); if (G.players.every(function (p) { return p.done; })) G.endAt = G.clock + 1.6; else G.endAt = G.clock + 14; } // the other player gets a little longer
     } else if (c.player) { if (c.lap === G.laps - 1) { G.banner = { c: c, at: G.clock }; SOUND.fx('finalLap', 0, side(c)); c.stats.last = place(c) === G.cars.length; } else { say(c, 'Lap ' + (c.lap + 1)); SOUND.fx('lap', 0, side(c)); } }
@@ -209,7 +237,7 @@
 
   // ------------------------------------------------------------------ loop
   function update(dt) {
-    if (!G || G.state === 'menu') return;
+    if (!G || (G.state === 'menu' && !G.demo)) return;
     G.clock += dt;
     if (G.count > 0) { waiting(dt); G.players.forEach(function (c, i) { follow(c, G.cams[i], dt); }); return; }
     photo(); if (G.photo && !EFFECTS.calm()) { var since = G.clock - G.photo; if (since < 0.6) dt *= since < 0.45 ? 0.25 : 0.25 + (since - 0.45) / 0.15 * 0.75; }
@@ -234,7 +262,7 @@
     m.kick = Math.max(0, (m.kick || 0) - dt / 0.4); m.shake = Math.max(0, (m.shake || 0) - dt * 16);
     m.x = b.x + m.lx; m.y = b.y + m.ly;
     // what the HUD shows runs a little behind the truth, so that a change can be seen
-    var s = c.shown, now = place(c); if (now !== s.place) { if (s.place && G.t > 1) { s.flip = G.clock; s.up = now < s.place; SOUND.fx(s.up ? 'pass' : 'lose', 0, side(c)); } s.place = now; }
+    var s = c.shown, now = place(c); if (now !== s.place) { if (s.place && G.t > 1 && !G.demo) { s.flip = G.clock; s.up = now < s.place; SOUND.fx(s.up ? 'pass' : 'lose', 0, side(c)); } s.place = now; }
     s.tank += (c.tank - s.tank) * (1 - Math.exp(-dt * (c.tank < s.tank ? 30 : 5))); s.rush += ((c.boosting ? 1 : 0) - s.rush) * (1 - Math.exp(-dt * 7));
   }
 
@@ -253,9 +281,9 @@
     if (!G) return;
     if (!Arcade.isPaused()) clock += Math.min(0.05, dt || 0); // for scenery and weather; the tide goes by race time
     var n = G.players.length;
-    var cars = G.cars.map(function (k) { var b = blend(k); return { x: b.x, y: b.y, z: b.z, a: b.a, shape: k.shape, paint: k.paint, tier: k.drift ? PHYSICS.tierOf(k.charge) : 0, boosting: k.boosting, brake: G.count > 0 || !!(k.inp && k.inp.brake), steer: k.wheel, roll: k.roll, squash: k.squash, blink: k.safe > 0 && Math.floor(G.clock * 8) % 2 === 1 }; }).filter(function (k) { return !k.blink; });
+    var cars = G.cars.map(function (k) { var b = blend(k); return { x: b.x, y: b.y, z: b.z, a: b.a, shape: k.shape, paint: k.paint, livery: k.livery, trim: k.trim, tier: k.drift ? PHYSICS.tierOf(k.charge) : 0, boosting: k.boosting, brake: G.count > 0 || !!(k.inp && k.inp.brake), steer: k.wheel, roll: k.roll, squash: k.squash, blink: k.safe > 0 && Math.floor(G.clock * 8) % 2 === 1 }; }).filter(function (k) { return !k.blink; });
     var gh = G.ghost && G.state !== 'menu' && G.ghost.at(G.t); G.seen = gh || null;
-    if (gh) { var q = G.players[0]; cars.unshift({ x: gh.x, y: gh.y, z: 0, a: gh.a, shape: G.ghost.car, paint: G.ghost.paint, ghost: true, fade: 0.5 * Math.min(1, Math.max(0, (Math.hypot(gh.x - q.x, gh.y - q.y) - 14) / 70)) }); }
+    if (gh) { var q = G.players[0]; cars.unshift({ x: gh.x, y: gh.y, z: 0, a: gh.a, shape: G.ghost.car, paint: G.ghost.paint, livery: G.ghost.livery, ghost: true, fade: 0.5 * Math.min(1, Math.max(0, (Math.hypot(gh.x - q.x, gh.y - q.y) - 14) / 70)) }); }
     G.players.forEach(function (p, i) {
       var v = view(i), cam = { x: G.cams[i].x, y: G.cams[i].y, zoom: G.cams[i].zoom };
       if (G.cams[i].shake > 0 && !Arcade.isPaused()) { var q = G.cams[i].shake / cam.zoom; cam.x += Math.sin(G.clock * 91) * q; cam.y += Math.cos(G.clock * 77) * q; }
@@ -329,50 +357,89 @@
     c.restore();
   }
 
-  // ------------------------------------------------------------------ menus
-  function cycle(list, key) { return function (d) { pick[key] = list[(list.indexOf(pick[key]) + d + list.length) % list.length]; }; }
-  function showMenu(at) {
-    if (G && wrongShape()) { reload(); return; }
-    if (!G) begin(0);
-    G.state = 'menu'; document.body.classList.add('cr-menu');
-    var ids = TRACKS.list.map(function (d) { return d.id; }), modes = Object.keys(MODE).filter(function (m) { return m !== 'two' || !coarse || pads.length; }), again = function (key, list) { var f = cycle(list, key); return function (d) { f(d); showMenu(key); }; };
-    var two = pick.mode === 'two', race = pick.mode !== 'trial';
-    UI.menu({ title: 'Car Racing', at: at, lines: two ? ['Player 1: W A S D, Space to drift, E to boost', 'Player 2: arrow keys, / to drift, . to boost', 'Gamepads work too'] : [], rows: [
-      { label: 'Go', main: true, go: function () { if (pick.mode === 'two') fresh(); else start(); } },
-      { label: 'Track', value: function () { return TRACKS.get(pick.track).name; }, step: cycle(ids, 'track') },
-      { label: 'Mode', key: 'mode', value: function () { return MODE[pick.mode]; }, step: again('mode', modes) },
-      two && { label: 'Four rivals', value: function () { return pick.field === 'yes' ? 'With' : 'Without'; }, step: cycle(['yes', 'no'], 'field') },
-      race && { label: 'Rivals', value: function () { return LEVEL[pick.level]; }, step: cycle(Object.keys(LEVEL), 'level') },
-      !race && { label: 'Ghost', value: function () { return pick.ghost === 'best' ? 'My best lap' : 'Next medal'; }, step: cycle(['best', 'medal'], 'ghost') },
-      { label: two ? 'Player 1' : 'Car', value: function () { return PHYSICS.CARS[pick.car].name; }, step: cycle(Object.keys(PHYSICS.CARS), 'car') },
-      two && { label: 'Player 2', value: function () { return PHYSICS.CARS[pick.car2].name; }, step: cycle(Object.keys(PHYSICS.CARS), 'car2') },
-      { label: 'Sound', go: function () { showSound(function () { showMenu(); }); } }
-    ].filter(Boolean) });
+  // ------------------------------------------------------------------ screens
+  function cycle(list, key, after) { return function (d) { pick[key] = list[(list.indexOf(pick[key]) + d + list.length) % list.length]; if (after) after(); }; }
+  function levelRow() { return { label: 'Rivals', value: function () { return LEVEL[pick.level]; }, step: cycle(Object.keys(LEVEL), 'level', keep) }; }
+  function toMenu(id) { if (wrongShape()) { reload(); return false; } if (Arcade.isPaused()) Arcade.pause(false); UI.close(); toDemo(id); document.body.classList.add('cr-menu'); document.body.classList.remove('cr-home'); return true; }
+  function race() { pick.mode = 'race'; start(); }
+
+  function showTitle() {
+    if (!toMenu(G && G.demo ? G.T.id : 'coast-1')) return;
+    document.body.classList.add('cr-home'); var n = PROGRESS.stars(), first = !store.get('plays', 0) && !n, next = TRACKS.list.filter(function (d) { return PROGRESS.trackOpen(d.id) && !PROGRESS.track(d.id).stars.every(Boolean); })[0] || TRACKS.list[0], cup = PROGRESS.cup(), cupName = cup && PROGRESS.find(PROGRESS.CUPS, cup.id).name;
+    if (!pick.come) pick.track = next.id;
+    var go = function () { pick.come = true; if (first) { pick.track = 'coast-1'; pick.level = 'gentle'; } race(); };
+    UI.title({ any: first ? go : null, foot: first ? (coarse ? 'Tap Race to start' : 'Press any key to start') : n + ' of 24 stars', rows: [
+      { label: 'Race', note: TRACKS.get(pick.track).name, main: true, go: go }, { label: 'Tracks', go: showTracks }, { label: 'Cups', note: cup ? cupName + ', race ' + (cup.race + 1) : '', go: showCups },
+      (!coarse || pads.length) && { label: 'Two players', go: function () { showTwo(); } }, { label: 'Garage', go: showGarage }, { label: 'Settings', go: function () { showSettings(showTitle); } }].filter(Boolean) });
+  }
+  function showTracks() {
+    if (!toMenu(pick.track)) return; pick.come = true;
+    UI.tracks({ at: pick.track, stars: PROGRESS.stars(), rule: RULE, back: showTitle,
+      tracks: TRACKS.list.map(function (d) { var t = PROGRESS.track(d.id), lap = GHOST.load(d.id), T = TRACKS.get(d.id); return { T: T, open: PROGRESS.trackOpen(d.id), need: PROGRESS.need(d.id), stars: t.stars, place: t.place, time: lap ? lap.time : t.time, medal: lap || t.time ? GHOST.medalFor(T, lap ? lap.time : t.time) : 0 }; }),
+      look: function (id) { if (PROGRESS.trackOpen(id)) pick.track = id; toDemo(id, 320); }, race: race, trial: function () { pick.mode = 'trial'; start(); },
+      rows: [levelRow(), { label: 'Ghost', value: function () { return pick.ghost === 'best' ? 'My best lap' : 'Next medal'; }, step: cycle(['best', 'medal'], 'ghost') }] });
+  }
+  function showCups() {
+    if (!toMenu(G && G.demo ? G.T.id : 'coast-1')) return; var going = PROGRESS.cup();
+    UI.cups({ back: showTitle, row: levelRow(), cups: PROGRESS.CUPS.map(function (c) {
+      var mine = going && going.id === c.id; return { id: c.id, name: c.name, open: PROGRESS.cupOpen(c.id), best: saved.cups[c.id] || 0, going: mine ? going : null, ends: going && !mine ? PROGRESS.find(PROGRESS.CUPS, going.id).name : '', tracks: c.tracks.map(function (id) { return { T: TRACKS.get(id), open: PROGRESS.trackOpen(id) }; }),
+        go: function () { if (!mine) PROGRESS.cupStart(c.id, pick.level); pick.mode = 'cup'; start(); } }; }) });
+  }
+  function showGarage() {
+    if (!toMenu(G && G.demo ? G.T.id : 'coast-1')) return; var C = PHYSICS.CARS, stats = {}, most = function (k) { return Math.max.apply(null, Object.keys(C).map(function (i) { return C[i][k]; })); }, bar = function (id, k, lo) { return Math.round(100 * (C[id][k] - lo) / (most(k) - lo)); };
+    Object.keys(C).forEach(function (id) { stats[id] = { 'Top speed': bar(id, 'top', 540), 'Pick-up': bar(id, 'acc', 300), 'Steering': bar(id, 'turn', 2), 'Drift boost': bar(id, 'charge', 0.6) }; });
+    UI.garage({ back: showTitle, stats: stats, look: look, now: function () { return { car: pick.car, paint: pick.paint, trim: pick.trim }; }, choose: function (kind, id) { pick[kind] = id; keep(); },
+      cars: PROGRESS.CARS.map(function (c) { return { id: c.id, name: C[c.id].name, text: c.text, open: PROGRESS.carOpen(c.id), how: 'Opens at ' + c.stars + ' stars.' }; }),
+      paints: PROGRESS.PAINTS.filter(function (p) { return !p.old || PROGRESS.paintOpen(p.id); }).map(function (p) { return { id: p.id, name: p.name, open: PROGRESS.paintOpen(p.id), text: p.old ? 'For those who were here at the start. Mind the trees' : '', how: (PROGRESS.FEATS[p.feat] || '') + '.' }; }),
+      trims: PROGRESS.TRIMS.map(function (t) { return { id: t.id, name: t.name, open: PROGRESS.trimOpen(t.id), how: t.cup ? 'Win the ' + PROGRESS.find(PROGRESS.CUPS, t.cup).name + '.' : '' }; }) });
+  }
+  function showSettings(back) {
+    var vol = function (label, key) { return { label: label, level: function () { return Math.round(set[key] * 10); }, set: function (v) { set[key] = v / 10; keep(); SOUND.volume(loud()); if (key !== 'music') SOUND.fx(key === 'effects' ? 'tier' : 'bump', 2); } }; };
+    var flip = function (label, key) { return { label: label, value: function () { return set[key] ? 'On' : 'Off'; }, step: function () { set[key] = !set[key]; keep(); apply(); } }; };
+    UI.menu({ title: 'Settings', backKey: 'KeyM', back: back, lines: ['Steering help pulls gently towards the best line. Medals still count.'], rows: [vol('Music', 'music'), vol('Engines', 'engines'), vol('Effects', 'effects'), levelRow(), flip('Screen shake', 'shake'), flip('Steering help', 'help'), coarse && flip('Swap thumbs', 'swap'), { label: 'Done', main: true, go: back }].filter(Boolean) });
+  }
+  function loud() { return { music: set.music, engines: set.engines, effects: set.effects }; }
+  function apply() { EFFECTS.shake = set.shake; document.body.classList.toggle('cr-swap', set.swap); SOUND.volume(loud()); }
+  function showTwo() {
+    if (!toMenu(G && G.demo ? G.T.id : 'coast-1')) return; pick.mode = 'two'; var cars = Object.keys(PHYSICS.CARS), name = function (k) { return function () { return PHYSICS.CARS[pick[k]].name; }; };
+    UI.menu({ title: 'Two players', backKey: 'KeyM', back: showTitle, lines: ['Player 1: W A S D, Space to drift, E to boost', 'Player 2: arrow keys, / to drift, . to boost', 'Gamepads work too. Best of three races.'], rows: [
+      { label: 'Go', main: true, go: fresh }, { label: 'Track', value: function () { return TRACKS.get(pick.track).name; }, step: cycle(TRACKS.list.map(function (d) { return d.id; }), 'track', function () { toDemo(pick.track, 320); }) },
+      { label: 'Player 1', value: name('car1'), step: cycle(cars, 'car1') }, { label: 'Player 2', value: name('car2'), step: cycle(cars, 'car2') }, { label: 'Four rivals', value: function () { return pick.field === 'yes' ? 'With' : 'Without'; }, step: cycle(['yes', 'no'], 'field') }, levelRow(), { label: 'Back', go: showTitle }] });
   }
   // Best of three. The race goes to whichever of the two players was ahead.
   function showMatch() {
     if (!match) match = { wins: [0, 0], race: 1 };
     var a = place(G.players[0]), b = place(G.players[1]), w = a < b ? 0 : 1; match.wins[w]++; var over = match.wins[w] === 2, n = match.race++, title = G.players[w].name + (over ? ' wins!' : ' takes race ' + n);
     var next = function () { if (over) fresh(); else start(); }; document.body.classList.add('cr-menu'); UI.announce(title + ', ' + match.wins.join(' to '));
-    UI.menu({ kicker: G.T.name + ', best of three', title: title, lines: [match.wins.join(' : ')].concat(G.cars.length > 2 ? ['Player 1 came ' + nth(a) + ', Player 2 came ' + nth(b)] : []), keys: { KeyR: next }, backKey: 'KeyM', back: function () { showMenu(); },
-      rows: [{ label: over ? 'Play again' : 'Race ' + match.race, main: true, go: next }, { label: 'Menu', go: function () { showMenu(); } }] });
+    UI.menu({ kicker: G.T.name + ', best of three', title: title, lines: [match.wins.join(' : ')].concat(G.cars.length > 2 ? ['Player 1 came ' + nth(a) + ', Player 2 came ' + nth(b)] : []), keys: { KeyR: next }, backKey: 'KeyM', back: showTwo,
+      rows: [{ label: over ? 'Play again' : 'Race ' + match.race, main: true, go: next }, { label: 'Change', go: showTwo }, { label: 'Title', go: showTitle }] });
   }
   function showResult() {
     if (G.mode === 'two') { showMatch(); return; }
-    var p = G.players[0], title = G.mode === 'trial' ? p.done.toFixed(2) + ' s' : nth(place(p)) + ' of ' + G.cars.length, lines = [];
-    if (G.mode === 'trial') {
-      if (G.medal) title += '  ' + GHOST.MEDALS[G.medal - 1].icon;
-      lines.push(G.medal ? GHOST.MEDALS[G.medal - 1].name + ' medal' : 'No medal yet');
-      if (G.record && G.best) lines.push('New best, by ' + (G.best.time - p.done).toFixed(2) + ' s'); else if (G.record) lines.push('Your first lap here'); else lines.push(signed(p.done - G.best.time) + ' s against your best');
-      if (G.medal < 4) lines.push(GHOST.MEDALS[G.medal].name + ' is ' + (p.done - G.T.def.medals[G.medal]).toFixed(2) + ' s away');
-    } else { lines = [gap(p), best(p)].filter(Boolean).concat(G.cars.slice().sort(function (a, b) { return place(a) - place(b); }).map(function (c, i) { return (i + 1) + '. ' + c.name + '  ' + (c.done ? c.done.toFixed(2) : 'still racing'); }));
-      losses[G.T.id] = place(p) === 1 ? 0 : (losses[G.T.id] || 0) + 1; }
-    var rows = [{ label: 'Again', main: true, go: start }];
-    if (G.mode === 'race' && G.level !== 'gentle' && losses[G.T.id] >= 2) rows.push({ label: 'Race Gentle rivals', go: function () { pick.level = 'gentle'; start(); } });
-    rows.push({ label: 'Menu', go: function () { showMenu(); } });
-    document.body.classList.add('cr-menu'); UI.announce(title);
-    UI.menu({ kicker: G.T.name, title: title, lines: lines, keys: { KeyR: start }, backKey: 'KeyM', back: function () { showMenu(); },
-      rows: rows });
+    document.body.classList.add('cr-menu'); if (G.mode === 'trial') showTime(); else showRace();
+  }
+  function share(s) { return { label: 'Copy result', go: function () { Arcade.share.copy('🏎️ Car Racing · ' + G.T.name + ' · ' + s, 'Copied'); } }; }
+  function showTime() {
+    var p = G.players[0], lines = [], time = p.done.toFixed(2) + ' s', M = GHOST.MEDALS, m = G.medal; UI.announce(time + (m ? ', ' + M[m - 1].name : ''));
+    lines.push(m ? M[m - 1].name + ' medal' : 'No medal yet');
+    lines.push(G.record && G.best ? 'New best, by ' + (G.best.time - p.done).toFixed(2) + ' s' : G.record ? 'Your first lap here' : signed(p.done - G.best.time) + ' s against your best');
+    if (m < 4) lines.push(M[m].name + ' is ' + (p.done - G.T.def.medals[m]).toFixed(2) + ' s away');
+    UI.result({ kicker: G.T.name + ', time trial', title: time, medal: m, lines: lines, stars: { now: PROGRESS.track(G.T.id).stars, fresh: G.got.stars }, opened: G.got.opened, keys: { KeyR: again }, back: showTracks,
+      rows: [{ label: 'Again', main: true, go: again }, share(time + (m ? ' · ' + M[m - 1].icon + ' ' + M[m - 1].name.toLowerCase() : '')), { label: 'Tracks', go: showTracks }] });
+  }
+  function again() { if (G.mode === 'trial') { begin(1); } else start(); }
+  function showRace() {
+    var p = G.players[0], n = place(p), order = G.cars.slice().sort(function (a, b) { return place(a) - place(b); }), laps = p.laps.map(function (t, i) { return t - (i ? p.laps[i - 1] : 0); }), quick = Math.min.apply(null, laps);
+    var name = nth(n) + ' of ' + G.cars.length, lines = [gap(p), best(p)].filter(Boolean), kicker = G.T.name + ', ' + LEVEL[G.level] + ' rivals', rows = [], step = null, got = G.got, title = name; losses[G.T.id] = n === 1 ? 0 : (losses[G.T.id] || 0) + 1;
+    if (G.cup) {
+      step = PROGRESS.cupRace(G.cars.map(place)); var c = PROGRESS.find(PROGRESS.CUPS, step.cup.id), next = !step.over && TRACKS.get(c.tracks[step.cup.race]);
+      if (step.over) { title = c.name + ': ' + nth(step.place); lines = [step.place === 1 ? 'You won the ' + c.name + '!' : 'Winning the cup gives ' + c.trim + ' wheels']; got = { stars: got.stars, opened: got.opened.concat(step.got.opened) }; kicker = 'After four races'; rows.push({ label: 'Cups', main: true, go: showCups }); if (step.place === 1) SOUND.fx('medal', 4); }
+      else { kicker = c.name + ', race ' + step.cup.race + ' of 4, ' + G.T.name; rows.push({ label: 'Next: ' + next.name, main: true, go: start }); }
+      order.sort(function (a, b) { return step.cup.points[b.id] - step.cup.points[a.id] || (b.player ? 1 : 0) - (a.player ? 1 : 0); });
+    } else { rows.push({ label: 'Again', main: true, go: start }); if (G.level !== 'gentle' && losses[G.T.id] >= 2) rows.push({ label: 'Race Gentle rivals', go: function () { pick.level = 'gentle'; keep(); start(); } }); }
+    rows.push(share(name + ' (' + LEVEL[G.level] + ') · best lap ' + quick.toFixed(1) + ' s')); rows.push(G.cup ? { label: 'Leave the cup for now', go: showTitle } : { label: 'Tracks', go: showTracks }); if (G.cup && step.over) rows.pop();
+    UI.announce(title); UI.result({ kicker: kicker, title: title, lines: lines, stars: step && step.over && !got.stars.length ? null : { now: PROGRESS.track(G.T.id).stars, fresh: got.stars }, opened: got.opened, keys: G.cup ? {} : { KeyR: start }, back: G.cup ? showCups : showTracks, rows: rows,
+      table: order.map(function (o, i) { return { place: i + 1, name: o.name, paint: o.paint, me: o.player, gained: step ? step.gained[o.id] : null, note: step ? step.cup.points[o.id] + ' points' : o.done ? o.done.toFixed(2) : 'still racing' }; }) });
   }
   // The result names the gap, and the best thing you did
   function gap(p) {
@@ -392,11 +459,11 @@
   function paused() {
     var on = function () { UI.close(); document.body.classList.remove('cr-menu'); Arcade.pause(false); };
     document.body.classList.add('cr-menu');
-    UI.menu({ title: 'Paused', keys: { KeyR: function () { Arcade.restart(); } }, backKey: 'KeyP', back: on, rows: [{ label: 'Continue', main: true, go: on }, { label: 'Start again', go: start }, { label: 'Sound', go: function () { showSound(paused); } }, { label: 'Menu', go: function () { Arcade.pause(false); showMenu(); } }] });
+    UI.menu({ title: 'Paused', keys: { KeyR: function () { Arcade.restart(); } }, backKey: 'KeyP', back: on, rows: [{ label: 'Continue', main: true, go: on }, { label: 'Start again', go: start }, { label: 'Settings', go: function () { showSettings(paused); } }, { label: 'Leave', go: G.mode === 'cup' ? showCups : G.mode === 'two' ? showTwo : showTracks }] });
   }
 
   // Browsers allow sound only after a key or a press.
-  ['keydown', 'pointerdown'].forEach(function (n) { addEventListener(n, function () { SOUND.volume(volume); SOUND.live(); }, true); });
+  ['keydown', 'pointerdown'].forEach(function (n) { addEventListener(n, function () { SOUND.volume(loud()); SOUND.live(); }, true); });
 
   function fit() { var r = document.getElementById('gameCanvas').getBoundingClientRect(); hudK = Math.max(1, Math.min(1.7, 0.72 * W / Math.max(1, r.width))); }
   // The canvas can't change shape once the shell has it. So when a phone is turned: pause a race, and load again from the menu.
@@ -404,7 +471,8 @@
   function reload() { try { sessionStorage.setItem('racing.pick', JSON.stringify(pick)); } catch (e) { /* private mode */ } location.reload(); }
   function wrongShape() { return coarse && (innerHeight > innerWidth) !== portrait; }
   addEventListener('resize', turned); fit();
-  try { var kept = JSON.parse(sessionStorage.getItem('racing.pick')); sessionStorage.removeItem('racing.pick'); if (kept && TRACKS.list.some(function (d) { return d.id === kept.track; })) for (var kk in pick) pick[kk] = kept[kk] || pick[kk]; } catch (e) { /* nothing kept */ }
+  // Only names that exist, and only what is open, survive a reload
+  try { var kept = JSON.parse(sessionStorage.getItem('racing.pick')); sessionStorage.removeItem('racing.pick'); if (kept && PROGRESS.trackOpen(kept.track) && TRACKS.list.some(function (d) { return d.id === kept.track; })) { pick.track = kept.track; pick.come = true; } } catch (e) { /* nothing kept */ }
 
   // Show one effect now: tier1..3, drift1..3, boost, pad, nearMiss, pass, lose, wall, bump, land, final, photo, wrong
   function show(what) {
@@ -417,6 +485,7 @@
   // For tests: CarRacing.goto('snow-1', 'trial'), CarRacing.auto(true), CarRacing.run(10), CarRacing.show('photo'), CarRacing.debug()
   window.CarRacing = {
     debug: function () { return G; },
+    keep: keep, pick: pick,
     goto: function (track, mode, level, wait, field) { if (field) { pick.field = field; match = null; } pick.track = track; if (mode) pick.mode = mode; if (level) pick.level = level; start(); G.count = wait || 0; G.go = -9; return G; },
     show: show,
     auto: function (v) { auto = !!v; },
@@ -424,5 +493,5 @@
     detail: function (d) { if (d != null) { detail = d; fixed = true; } return detail; },
     run: function (s) { for (var i = 0; i < Math.round(s * 60); i++) update(1 / 60); return G; }
   };
-  showMenu(); Arcade.loop(update, draw);
+  apply(); showTitle(); Arcade.loop(update, draw);
 })();

@@ -22,7 +22,7 @@
   function ring(F, x, y, from, to, life, col, w, vx, vy) { F.rings.push({ x: x, y: y, vx: vx || 0, vy: vy || 0, r: from, from: from, to: to, t: 0, life: life, c: col, w: w || 5 }); if (F.rings.length > 24) F.rings.shift(); }
 
   // What a player's own screen does: shake and zoom belong to the camera m
-  function shake(m, px) { if (m && !calm()) m.shake = Math.max(m.shake || 0, px); }
+  function shake(m, px) { if (m && !calm() && root.EFFECTS.shake) m.shake = Math.max(m.shake || 0, px); }
 
   function puff(F, k, a, r, col) {
     var hang = F.T.world === 'desert' && col ? 2.4 : 0.8; // dust hangs in the desert air
@@ -76,5 +76,5 @@
     F.puffs = F.puffs.filter(function (p) { p.t += DT; p.x += p.vx * DT; p.y += p.vy * DT; p.r += 34 * DT; p.a = p.a0 * (1 - p.t / p.life); return p.t < p.life; });
   }
 
-  root.EFFECTS = { create: create, follow: follow, event: event, age: age, puff: puff, lines: lines, calm: calm };
+  root.EFFECTS = { create: create, follow: follow, event: event, age: age, puff: puff, lines: lines, calm: calm, shake: true };
 })(window);
