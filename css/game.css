@@ -1,0 +1,31 @@
+/*
+ * game.css — Car Racing on top of the shared cabinet shell. Loaded BEFORE arcade-shell.css, so every override here uses a
+ * more specific selector than the shell does. Never edit the shell's own file.
+ * --page: the dark colour of the current world. --ar: width / height of the canvas. Both are set by js/game.js.
+ */
+html.arcade-html { --page: #12101c; --ar: 1.7778; --pix: "Pixelify Sans", "Silkscreen", "Courier New", monospace; background: var(--page); }
+html.arcade-html body.arcade-body { background: var(--page); color: #f4efe6; font-family: var(--pix); min-height: 100dvh; overflow-x: hidden; }
+.arcade-body .arcade-stage { width: min(100vw - 24px, 1440px, (100dvh - 92px) * var(--ar)); padding: 8px 0; }
+.arcade-body .arcade-top { min-height: 30px; font-family: var(--pix); }
+.arcade-body .arcade-mute { font-family: var(--pix); color: #f4efe6; border-color: #57506f; }
+.arcade-body .arcade-hud { display: none; }
+.arcade-body .arcade-frame { background: #0a0812; box-shadow: inset 0 0 0 2px #2c2740, 0 20px 40px rgba(0, 0, 0, .4); }
+.arcade-body .arcade-frame canvas { image-rendering: auto; }
+.arcade-body .arcade-touch:empty { display: none; }
+.arcade-body .arcade-overlay-line, .arcade-body .arcade-btn, .arcade-body .arcade-toast, .arcade-body .arcade-kicker { font-family: var(--pix); }
+
+/* Menus: js/ui.js puts them in this layer, over the canvas */
+.cr-layer { position: absolute; inset: 8px; display: flex; align-items: center; justify-content: center; border-radius: 8px; background: rgba(16, 11, 28, .58); overflow: auto; font-family: var(--pix); }
+.cr-layer[hidden] { display: none; }
+.cr-box { width: min(560px, 100% - 32px); padding: 18px 0; margin: auto; text-align: center; }
+.cr-kicker { font-size: 16px; color: #d9cfe6; }
+.cr-title { margin: 0 0 14px; font-size: clamp(30px, 6vw, 56px); line-height: 1.05; font-weight: 700; color: #ffd58a; text-shadow: 0 4px 0 #120c1e; }
+.cr-line { margin: 6px 0; font-size: 18px; color: #f4efe6; }
+.cr-row, .cr-go { display: flex; align-items: center; width: 100%; min-height: 46px; margin: 6px 0; padding: 6px 14px; box-sizing: border-box; font: 700 18px var(--pix); color: #f4efe6; background: rgba(38, 32, 58, .92); border: 2px solid #57506f; border-radius: 10px; cursor: pointer; }
+.cr-row .k { flex: 1; text-align: left; color: #c9bfdb; }
+.cr-row .v { min-width: 190px; }
+.cr-row .a { width: 34px; color: #ffd58a; }
+.cr-go { justify-content: center; }
+.cr-go.main { background: #ffd58a; color: #1c1428; border-color: #ffd58a; }
+.cr-row:hover, .cr-go:hover { border-color: #ffd58a; }
+.cr-row:focus-visible, .cr-go:focus-visible, .cr-row.on, .cr-go.on { outline: 3px solid #fff; outline-offset: 2px; }

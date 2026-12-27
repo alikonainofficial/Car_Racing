@@ -1,508 +1,201 @@
 /*
- * game.js — loading, loop, input, modes, phases, HUD and overlays for Car Racing.
- * Uses the shared cabinet shell (js/arcade-shell.js) through window.Arcade.
- *
- * Modes:  Time Trial ('tt')  — 1 player, 3 laps, ghost of your best run, split deltas.
- *         Race ('race')      — 2 players, 3 laps per round, first to 2 round wins.
- * Phases: loading → menu → countdown → racing → finished | roundover | matchover
+ * game.js — the state machine, the loop, the camera and the picture-in-front (HUD).
+ * States: menu → race → result. Rules live in physics.js, drivers in driver.js, drawing in scene.js.
  */
 (function () {
   'use strict';
+  var DT = PHYSICS.DT, store = Arcade.store, input = Arcade.input;
+  var FONT = '"Pixelify Sans", "Silkscreen", "Courier New", monospace';
+  var PAGE = { coast: '#0d2530', city: '#12101f', snow: '#1a2740', desert: '#2b1416' };
+  var LEVEL = { gentle: 'Gentle', normal: 'Normal', fierce: 'Fierce' }, MODE = { race: 'Race', trial: 'Time trial' };
 
-  var LAPS = 3;
-  var ROUNDS_TO_WIN = 2;
-  var COUNTDOWN_MS = 3000;
-  var GO_MS = 800;
-  var POPUP_MS = 1200;
-  var GHOST_ALPHA = 0.45;
+  var coarse = Arcade.touch.isCoarse(), portrait = coarse && innerHeight > innerWidth;
+  var W = portrait ? 720 : 1280, H = portrait ? 960 : 720;
+  var ctx = Arcade.init({ game: 'racing', title: 'Car Racing', width: W, height: H, onRestart: restart, onPauseChange: onPause });
+  UI.init();
+  document.documentElement.style.setProperty('--ar', W / H);
 
-  var P1_KEYS = { up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight' };
-  var P2_KEYS = { up: 'KeyW', down: 'KeyS', left: 'KeyA', right: 'KeyD' };
+  var pick = { track: 'coast-1', mode: 'race', level: 'gentle', car: 'comet', paint: 'crimson' };
+  var G = null, auto = false, hudK = 1;
 
-  var IMAGE_FILES = {
-    p1: 'player1.png', p2: 'player2.png',
-    road: 'track_road.png', wall: 'track_wall.png', goal: 'track_goal.png',
-    tree: 'track_tree.png', flag: 'track_flag.png'
-  };
+  // ------------------------------------------------------------------ controls
+  var KEYS = [
+    { gas: ['KeyW'], brake: ['KeyS'], left: ['KeyA'], right: ['KeyD'], drift: ['Space'], boost: ['KeyE'] },
+    { gas: ['ArrowUp'], brake: ['ArrowDown'], left: ['ArrowLeft'], right: ['ArrowRight'], drift: ['Slash', 'Numpad0'], boost: ['Period', 'Enter'] }
+  ];
+  KEYS.forEach(function (s) { for (var k in s) input.capture(s[k]); });
 
-  var G = {
-    loaded: false, pics: {}, trackCanvas: null, skidCanvas: null, skidCtx: null, flagTint: {},
-    cars: [], active: [],
-    mode: Arcade.store.get('mode', 'tt') === 'race' ? 'race' : 'tt',
-    phase: 'loading',
-    countMs: 0, beeps: 0, raceMs: 0, lastNow: 0,
-    overlay: null,            // options of the game's own overlay, to restore after a pause
-    popups: [],               // split deltas / lap times shown next to a car
-    // Time Trial
-    recorder: null, ghost: null, bestSplits: null,
-    // Race
-    match: null
-  };
-
-  Arcade.init({ game: 'racing', title: 'Car Racing', onRestart: restartCurrentMode, onPauseChange: onPauseChange });
-  Arcade.input.capture([
-    P1_KEYS.up, P1_KEYS.down, P1_KEYS.left, P1_KEYS.right,
-    P2_KEYS.up, P2_KEYS.down, P2_KEYS.left, P2_KEYS.right
-  ]);
-  // Touch: one d-pad for player 1 (two players is keyboard only).
-  Arcade.touch.dpad({ up: P1_KEYS.up, down: P1_KEYS.down, left: P1_KEYS.left, right: P1_KEYS.right }, 'left');
-
-  function onPauseChange(paused) {
-    if (paused) { silenceEngines(); return; }
-    G.lastNow = performance.now(); // the race clock does not run while paused
-    // A tab switch can pause over a results/menu overlay; bring that overlay back.
-    if (G.overlay && G.phase !== 'countdown' && G.phase !== 'racing') showOverlay(G.overlay);
+  function on(sets, what) { return sets.some(function (s) { return s[what].some(input.isDown); }); }
+  // One player may use either key set. Steering is smoothed so that a tap is a nudge and a hold is full lock.
+  function read(p) {
+    var sets = p.who == null ? KEYS : [KEYS[p.who]], want = (on(sets, 'right') ? 1 : 0) - (on(sets, 'left') ? 1 : 0);
+    p.st += (want - p.st) * Math.min(1, DT * 14);
+    return { gas: on(sets, 'gas'), brake: on(sets, 'brake'), steer: Math.abs(p.st) < 0.02 ? 0 : p.st, drift: on(sets, 'drift'), boost: on(sets, 'boost') };
   }
 
-  // ------------------------------------------------------------ formatting
-  function pad(n, w) { return Arcade.fmt.pad(n, w); }
-  function tenths(ms) { return Math.floor(Math.max(0, ms) / 100); }
-  // 00:41.2 — HUD and overlays
-  function clock(ms) {
-    var t = tenths(ms);
-    return pad(Math.floor(t / 600), 2) + ':' + pad(Math.floor(t / 10) % 60, 2) + '.' + (t % 10);
+  // ------------------------------------------------------------------ a race
+  function addCar(name, car, paint, u, side) {
+    var c = PHYSICS.spawn(G.T, PHYSICS.CARS[car], u, side);
+    c.id = G.cars.length; c.name = name; c.shape = car; c.paint = paint; c.done = 0;
+    c.px = c.x; c.py = c.y; c.pz = 0; c.pa = c.a; // where it was one step ago, for blending
+    G.cars.push(c); return c;
   }
-  // 1:58.4 — share line
-  function shortClock(ms) {
-    var t = tenths(ms);
-    return Math.floor(t / 600) + ':' + pad(Math.floor(t / 10) % 60, 2) + '.' + (t % 10);
-  }
-  // 38.7 — share line, seconds
-  function secs(ms) { return (tenths(ms) / 10).toFixed(1); }
-  function minOf(arr) { return arr.length ? Math.min.apply(null, arr) : null; }
-  function colored(car, text) { return '<span style="color:' + car.color + '">' + text + '</span>'; }
-
-  // ------------------------------------------------------------ loading
-  function showLoading() {
-    Arcade.ui.overlay({ title: 'Loading…', action: showLoading });
-  }
-  function loadImages() {
-    var names = Object.keys(IMAGE_FILES);
-    return Promise.all(names.map(function (n) {
-      var img = new Image();
-      img.src = 'images/' + IMAGE_FILES[n];
-      return img.decode().then(function () { G.pics[n] = img; });
-    }));
-  }
-  function tintedFlag(color) {
-    var cv = document.createElement('canvas'); cv.width = Track.TILE; cv.height = Track.TILE;
-    var c = cv.getContext('2d');
-    c.drawImage(G.pics.flag, 0, 0, Track.TILE, Track.TILE);
-    c.globalCompositeOperation = 'multiply'; c.globalAlpha = 0.75;
-    c.fillStyle = color; c.fillRect(0, 0, Track.TILE, Track.TILE);
-    return cv;
+  function addPlayer(name, car, paint, u, side, who) {
+    var c = addCar(name, car, paint, u, side); c.st = 0; c.who = who; c.player = true;
+    G.players.push(c); G.cams.push({ x: c.x, y: c.y, lx: 0, ly: 0, zoom: 1 });
   }
 
-  showLoading();
-  loadImages().then(function () {
-    var tiles = [];
-    tiles[Track.ROAD] = G.pics.road; tiles[Track.WALL] = G.pics.wall; tiles[Track.GOAL] = G.pics.goal;
-    tiles[Track.TREE] = G.pics.tree; tiles[Track.FLAG] = G.pics.flag;
-    G.trackCanvas = Track.render(tiles);
-    var blueStart = Track.starts[0], redStart = Track.starts[1];
-    G.cars = [
-      new Car({ name: 'Red', color: Arcade.theme.red, img: G.pics.p1, keys: P1_KEYS, x: redStart.x, y: redStart.y }),
-      new Car({ name: 'Blue', color: Arcade.theme.blue, img: G.pics.p2, keys: P2_KEYS, x: blueStart.x, y: blueStart.y })
-    ];
-    G.cars.forEach(function (car) { G.flagTint[car.name] = tintedFlag(car.color); resetProgress(car); });
-    clearSkids();
-    G.loaded = true;
-    showMenu();
-    Arcade.loop(update, draw);
-  }, function () {
-    Arcade.ui.overlay({ title: 'Could not load', lines: ['The track images failed to load.'], hint: 'Reload the page to try again' });
-  });
-
-  // ------------------------------------------------------------ overlays
-  function showOverlay(o) {
-    G.overlay = o;
-    Arcade.ui.overlay(o);
-  }
-  function modeName(m) { return m === 'race' ? 'Race' : 'Time Trial'; }
-
-  function showMenu() {
-    G.phase = 'menu';
-    G.active = [];
-    silenceEngines();
-    showOverlay({
-      title: 'Car Racing',
-      lines: [
-        'P1: arrows · P2: WASD',
-        'Time Trial — 1 player, 3 laps, race your best run’s ghost',
-        'Race — 2 players, 3 laps a round, best of 3'
-      ],
-      buttons: [
-        { label: 'Time Trial', onClick: function () { chooseMode('tt'); } },
-        { label: 'Race', onClick: function () { chooseMode('race'); } }
-      ],
-      hint: 'Space: ' + modeName(G.mode),
-      action: function () { chooseMode(G.mode); }
-    });
-  }
-
-  function unlockAudio() {
-    var ac = Arcade.sfx.context();
-    if (ac && ac.state === 'suspended') ac.resume();
-  }
-
-  function chooseMode(m) {
-    G.mode = m;
-    Arcade.store.set('mode', m);
-    unlockAudio(); // overlay buttons sit above the canvas, so the shell has not unlocked audio yet
-    startMode();
-  }
-
-  // R: restart the current mode at the countdown (a Race restarts the whole match).
-  function restartCurrentMode() {
-    if (!G.loaded) { showLoading(); return; }
-    if (G.phase === 'menu') { showMenu(); return; }
-    startMode();
-  }
-
-  function startMode() {
-    G.overlay = null;
-    if (G.mode === 'tt') {
-      G.ghost = Ghost.load();
-      var bs = Arcade.store.get('bestSplits', null);
-      G.bestSplits = Array.isArray(bs) && bs.length === Track.checkpoints.length * LAPS ? bs : null;
-      startRound([G.cars[0]]);
-    } else {
-      G.ghost = null; G.bestSplits = null;
-      G.match = { wins: { Red: 0, Blue: 0 }, rounds: [] };
-      startRound(G.cars);
+  function begin() {
+    var T = TRACKS.get(pick.track);
+    G = { T: T, mode: pick.mode, level: pick.level, laps: pick.mode === 'trial' ? 1 : 3, state: 'race', cars: [], players: [], cams: [], order: [], msgs: [], t: 0, acc: 0, clock: 0, fx: EFFECTS.create(T) };
+    if (pick.mode === 'trial') addPlayer('You', pick.car, ART.PAINT[pick.paint], -0.004, 0);
+    else {
+      var slot = function (i) { return [-(60 + (i >> 1) * 110 + (i % 2) * 55) / T.len, i % 2 ? 0.42 : -0.42]; };
+      DRIVER.RIVALS.forEach(function (r, i) { var s = slot(i), c = addCar(r.name, r.car, r.paint, s[0], s[1]), st = DRIVER.styleFor(r, pick.level); st.seed = i * 3.7 + 1; c.brain = DRIVER.brain(st); });
+      var s = slot(5); addPlayer('You', pick.car, ART.PAINT[pick.paint], s[0], s[1]);
     }
+    document.documentElement.style.setProperty('--page', PAGE[T.world]);
+    SCENE.prepare(T); UI.close();
+  }
+  function start() { input.down = {}; begin(); Arcade.pause(false); }
+  function restart() { if (G && G.state !== 'menu') begin(); }
+
+  function think(c) {
+    if (c.brain) return DRIVER.think(c.brain, c, G.T, G.t, G.cars);
+    if (c.done || auto) return DRIVER.think(c.bot || (c.bot = DRIVER.brain({ seed: 5 * 3.7 + 1 })), c, G.T, G.t, G.cars);
+    return read(c);
   }
 
-  // ------------------------------------------------------------ rounds
-  function resetProgress(car) {
-    car.reset();
-    car.lap = 0; car.nextCp = 0; car.prevTile = -1;
-    car.lapStart = 0; car.lapTimes = []; car.splits = [];
-    car.finished = false; car.finishMs = 0;
-  }
-
-  function startRound(cars) {
-    Arcade.ui.hideOverlay();
-    G.overlay = null;
-    G.active = cars;
-    G.cars.forEach(resetProgress);
-    G.recorder = G.mode === 'tt' ? new Ghost.Recorder() : null;
-    G.popups = [];
-    clearSkids();
-    Arcade.fx.clear();
-    G.phase = 'countdown';
-    G.countMs = 0; G.raceMs = 0; G.beeps = 0;
-    G.lastNow = performance.now();
-    countdownBeeps();
-  }
-
-  // 3 · 2 · 1 short beeps, GO long beep.
-  function countdownBeeps() {
-    while (G.beeps < 4 && G.countMs >= G.beeps * 1000) {
-      Arcade.sfx.play('countdown', G.beeps === 3);
-      G.beeps++;
-    }
-  }
-
-  function popup(car, text, color) {
-    G.popups = G.popups.filter(function (p) { return p.car !== car; });
-    G.popups.push({ car: car, text: text, color: color, until: G.raceMs + POPUP_MS });
-  }
-
-  // Checkpoint and lap logic, run when a car's centre enters a new tile.
-  function trackProgress(car) {
-    var i = Track.indexAt(car.x, car.y);
-    if (i === car.prevTile) return;
-    car.prevTile = i;
-    var cps = Track.checkpoints;
-    if (car.nextCp < cps.length && i === cps[car.nextCp]) {
-      car.nextCp++;
-      car.splits.push(Math.round(G.raceMs));
-      Arcade.sfx.play('pickup');
-      if (G.mode === 'tt' && G.bestSplits) {
-        var d = G.raceMs - G.bestSplits[car.splits.length - 1];
-        popup(car, Arcade.fmt.delta(d), d < 0 ? Arcade.theme.green : Arcade.theme.coral);
-      }
-    } else if (i >= 0 && Track.grid[i] === Track.GOAL && car.nextCp === cps.length) {
-      var lapMs = G.raceMs - car.lapStart;
-      car.lapTimes.push(Math.round(lapMs));
-      car.lapStart = G.raceMs;
-      car.lap++;
-      car.nextCp = 0;
-      if (car.lap >= LAPS) {
-        car.finished = true; car.finishMs = Math.round(G.raceMs);
-      } else {
-        Arcade.sfx.play('score');
-        popup(car, 'Lap ' + clock(lapMs), Arcade.theme.brassHi);
-      }
-    }
-  }
-
-  // ------------------------------------------------------------ results: Time Trial
-  function finishTimeTrial(car) {
-    G.phase = 'finished';
-    silenceEngines();
-    Arcade.sfx.play('win');
-    var total = car.finishMs;
-    var runBestLap = minOf(car.lapTimes);
-    var res = Arcade.store.best('best', total, { lower: true });
-    if (res.isNew) {
-      Ghost.save(total, G.recorder);
-      Arcade.store.set('bestSplits', car.splits.slice());
-    }
-    Arcade.store.best('bestLap', runBestLap, { lower: true });
-    Arcade.store.bumpPlays();
-    var shareText = '🏎️ Car Racing · ' + shortClock(total) + ' · best lap ' + secs(runBestLap) + ' s';
-    showOverlay({
-      kicker: 'Time Trial',
-      title: clock(total),
-      lines: [res.isNew ? 'New best!' : 'Best ' + clock(res.best), 'Best lap ' + clock(runBestLap)],
-      buttons: [
-        { label: 'Again', onClick: startMode },
-        { label: 'Copy result', keepOpen: true, onClick: function () { Arcade.share.copy(shareText, 'Result copied'); } },
-        { label: 'Change mode', onClick: showMenu }
-      ],
-      hint: 'Space: again',
-      action: startMode
+  // One fixed step of the whole race. The order of things is the same as in tools/lib.js, so lap times match it.
+  function tick() {
+    G.cars.forEach(function (c) {
+      c.px = c.x; c.py = c.y; c.pz = c.z; c.pa = c.a;
+      PHYSICS.step(c, think(c), G.T, G.t).forEach(function (e) { if (e.type === 'lap') lapDone(c); });
     });
+    PHYSICS.interact(G.cars, G.T);
+    G.cars.forEach(function (c) { EFFECTS.follow(G.fx, c); c.events.forEach(function (e) { happened(c, e); }); });
+    EFFECTS.age(G.fx);
+    G.t += DT;
   }
 
-  // ------------------------------------------------------------ results: Race
-  function finishRaceRound(winner) {
-    var m = G.match;
-    var red = G.cars[0], blue = G.cars[1], loser = winner === red ? blue : red;
-    G.phase = 'roundover';
-    silenceEngines();
-    Arcade.sfx.play('win');
-    m.wins[winner.name]++;
-    var laps = [];
-    G.cars.forEach(function (car) { car.lapTimes.forEach(function (t) { laps.push({ t: t, car: car }); }); });
-    laps.sort(function (a, b) { return a.t - b.t; });
-    var round = { n: m.rounds.length + 1, winner: winner, time: winner.finishMs, bestLap: laps[0] };
-    m.rounds.push(round);
-    var score = colored(red, 'Red ' + m.wins.Red) + ' · ' + colored(blue, 'Blue ' + m.wins.Blue);
-
-    if (m.wins[winner.name] >= ROUNDS_TO_WIN) { finishMatch(winner); return; }
-
-    showOverlay({
-      kicker: 'Round ' + round.n,
-      title: winner.name + ' wins the round',
-      lines: [
-        colored(winner, winner.name) + ' ' + clock(winner.finishMs) + ' · ' +
-          colored(loser, loser.name) + ' on lap ' + Math.min(loser.lap + 1, LAPS) + '/' + LAPS,
-        'Best lap ' + clock(round.bestLap.t) + ' (' + round.bestLap.car.name + ')',
-        score
-      ],
-      buttons: [{ label: 'Next round', onClick: nextRound }],
-      hint: 'Space: next round',
-      action: nextRound
-    });
-  }
-  function nextRound() { startRound(G.cars); }
-
-  function finishMatch(winner) {
-    var m = G.match;
-    G.phase = 'matchover';
-    Arcade.store.bumpPlays();
-    var best = m.rounds.map(function (r) { return r.bestLap; }).sort(function (a, b) { return a.t - b.t; })[0];
-    var other = winner.name === 'Red' ? 'Blue' : 'Red';
-    var shareText = '🏎️ Red ' + m.wins.Red + '–' + m.wins.Blue + ' Blue · best lap ' + secs(best.t) + ' s';
-    showOverlay({
-      kicker: 'Race',
-      title: winner.name + ' car wins ' + m.wins[winner.name] + '–' + m.wins[other],
-      lines: m.rounds.map(function (r) {
-        return 'Round ' + r.n + ': ' + colored(r.winner, r.winner.name) + ' · best lap ' + clock(r.bestLap.t) + ' (' + r.bestLap.car.name + ')';
-      }),
-      buttons: [
-        { label: 'Rematch', onClick: startMode },
-        { label: 'Copy result', keepOpen: true, onClick: function () { Arcade.share.copy(shareText, 'Result copied'); } },
-        { label: 'Change mode', onClick: showMenu }
-      ],
-      hint: 'Space: rematch',
-      action: startMode
-    });
+  function lapDone(c) {
+    if (c.done) return;
+    if (c.lap >= G.laps) {
+      c.done = G.t + DT; G.order.push(c);
+      if (G.mode !== 'trial') c.ghost = true; // it drives on, but blocks nobody
+      if (c.player) { say(c, G.mode === 'trial' ? c.done.toFixed(2) + ' s' : 'Finished ' + nth(G.order.length)); G.endAt = G.clock + 1.6; }
+    } else if (c.player) say(c, c.lap === G.laps - 1 ? 'Final lap' : 'Lap ' + (c.lap + 1));
   }
 
-  // ------------------------------------------------------------ effects
-  function clearSkids() {
-    if (!G.skidCanvas) {
-      G.skidCanvas = document.createElement('canvas');
-      G.skidCanvas.width = Track.COLS * Track.TILE; G.skidCanvas.height = Track.ROWS * Track.TILE;
-      G.skidCtx = G.skidCanvas.getContext('2d');
-    }
-    G.skidCtx.clearRect(0, 0, G.skidCanvas.width, G.skidCanvas.height);
-  }
-  // Reduced motion: no screen shake and no dust; sounds stay.
-  var motionQuery = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
-  function reducedMotion() { return !!(motionQuery && motionQuery.matches); }
-  var carEnv = {
-    onHit: function (x, y) {
-      if (!reducedMotion()) Arcade.fx.shake(3, 100);
-      Arcade.sfx.play('thud');
-      Arcade.fx.burst(x, y, { color: '#9a8f7a', count: 6, speed: 120, life: 0.3 });
-    },
-    onDust: function (x, y) {
-      if (reducedMotion()) return;
-      Arcade.fx.burst(x, y, { color: '#cdbf9c', count: 1, speed: 25, life: 0.6, size: 5, gravity: 0 });
-    },
-    skid: null
-  };
-
-  // ------------------------------------------------------------ engine sound
-  // One sawtooth oscillator per car → lowpass 400 Hz → gain 0.05. Created on the first
-  // driving input; silenced (gain 0) whenever an overlay is up, the game is paused or muted.
-  function ensureEngine(car) {
-    if (car.engine) return car.engine;
-    var ac = Arcade.sfx.context();
-    if (!ac || ac.state !== 'running') return null;
-    var osc = ac.createOscillator(), lp = ac.createBiquadFilter(), g = ac.createGain();
-    osc.type = 'sawtooth'; osc.frequency.value = 60;
-    lp.type = 'lowpass'; lp.frequency.value = 400;
-    g.gain.value = 0;
-    osc.connect(lp); lp.connect(g); g.connect(ac.destination);
-    osc.start();
-    car.engine = { osc: osc, gain: g, ac: ac };
-    return car.engine;
-  }
-  function engineAudible(car) {
-    return (G.phase === 'countdown' || G.phase === 'racing') && G.active.indexOf(car) >= 0 && !car.finished &&
-      !Arcade.isPaused() && !Arcade.ui.overlayVisible() && !Arcade.sfx.isMuted();
-  }
-  function syncEngines() {
-    G.cars.forEach(function (car) {
-      var e = car.engine; if (!e) return;
-      var t = e.ac.currentTime;
-      e.gain.gain.setTargetAtTime(engineAudible(car) ? 0.05 : 0, t, 0.03);
-      e.osc.frequency.setTargetAtTime(60 + Math.abs(car.speed) * 0.5, t, 0.05);
-    });
-  }
-  function silenceEngines() {
-    G.cars.forEach(function (car) { if (car.engine) car.engine.gain.gain.setValueAtTime(0, car.engine.ac.currentTime); });
+  function happened(c, e) {
+    EFFECTS.event(G.fx, c, e);
+    if (!c.player || c.done) return;
+    if (e.type === 'driftEnd' && e.tier) say(c, ['', 'Nice', 'Great', 'Perfect'][e.tier] + ' drift', ['', '#6fd0ff', '#ffb04a', '#d08aff'][e.tier]);
+    if (e.type === 'nearMiss') say(c, 'Near miss!', '#8affc8');
   }
 
-  // ------------------------------------------------------------ loop
-  function controls(car) {
-    var k = car.keys, inp = Arcade.input;
-    return { gas: inp.isDown(k.up), reverse: inp.isDown(k.down), left: inp.isDown(k.left), right: inp.isDown(k.right) };
-  }
+  function say(c, text, col) { G.msgs = G.msgs.filter(function (m) { return m.c !== c; }); G.msgs.push({ c: c, text: text, col: col || '#ffd58a', at: G.clock }); }
+  function nth(n) { return n + (['st', 'nd', 'rd'][n - 1] || 'th'); }
+  function place(c) { return 1 + G.cars.filter(function (o) { return o !== c && (o.done ? !c.done || o.done < c.done : !c.done && o.dist > c.dist); }).length; }
 
+  // ------------------------------------------------------------------ loop
   function update(dt) {
-    var t = performance.now(), d = t - G.lastNow;
-    G.lastNow = t;
-    carEnv.skid = G.skidCtx;
-
-    G.active.forEach(function (car) {
-      var ctl = controls(car);
-      if (ctl.gas || ctl.reverse || ctl.left || ctl.right) ensureEngine(car);
-    });
-
-    if (G.phase === 'countdown') {
-      G.countMs += d;
-      countdownBeeps();
-      if (G.countMs >= COUNTDOWN_MS) { G.phase = 'racing'; G.raceMs = 0; }
-    } else if (G.phase === 'racing') {
-      G.raceMs += d;
-      for (var n = 0; n < G.active.length; n++) {
-        var car = G.active[n];
-        if (car.finished) continue;
-        car.update(dt, controls(car), carEnv);
-        trackProgress(car);
-        if (G.recorder && n === 0) G.recorder.sample(G.raceMs, car);
-        if (car.finished) {
-          if (G.mode === 'tt') finishTimeTrial(car); else finishRaceRound(car);
-          break;
-        }
-      }
-      G.popups = G.popups.filter(function (p) { return p.until > G.raceMs; });
-    }
-    hud();
+    if (!G || G.state === 'menu') return;
+    G.clock += dt; G.acc += dt;
+    while (G.acc >= DT) { tick(); G.acc -= DT; }
+    G.players.forEach(function (c, i) { follow(c, G.cams[i], dt); });
+    if (G.state === 'race' && G.endAt && G.clock > G.endAt) { G.state = 'result'; showResult(); }
   }
 
-  function hud() {
-    if (G.phase === 'menu' || !G.active.length) { Arcade.ui.hud({}); return; }
-    var lapOf = function (car) { return 'Lap ' + Math.min(car.lap + 1, LAPS) + '/' + LAPS; };
-    if (G.mode === 'tt') {
-      var car = G.cars[0], best = Arcade.store.get('best', null), last = car.lapTimes[car.lapTimes.length - 1];
-      Arcade.ui.hud({
-        Lap: Math.min(car.lap + 1, LAPS) + '/' + LAPS,
-        Time: clock(G.raceMs),
-        Best: best == null ? '—' : clock(best),
-        'Last lap': last == null ? '—' : clock(last)
-      });
-    } else {
-      var red = G.cars[0], blue = G.cars[1], m = G.match, h = {};
-      h['Round ' + Math.min(m.rounds.length + (G.phase === 'countdown' || G.phase === 'racing' ? 1 : 0), 3)] =
-        colored(red, 'Red ' + m.wins.Red) + ' · ' + colored(blue, 'Blue ' + m.wins.Blue);
-      h.Laps = colored(red, lapOf(red)) + ' · ' + colored(blue, lapOf(blue));
-      h.Time = clock(G.raceMs);
-      Arcade.ui.hud(h);
-    }
+  function blend(c) { // between the last two steps, so 60, 90 and 144 Hz screens all look smooth
+    var k = G.acc / DT, da = Math.atan2(Math.sin(c.a - c.pa), Math.cos(c.a - c.pa));
+    return { x: c.px + (c.x - c.px) * k, y: c.py + (c.y - c.py) * k, z: c.pz + (c.z - c.pz) * k, a: c.pa + da * k };
   }
 
-  // ------------------------------------------------------------ drawing
-  // Passed flags are tinted in the car's colour (split in halves for two cars); the next
-  // flag each car needs is outlined in its colour.
-  function drawCheckpoints(c) {
-    var cps = Track.checkpoints, T = Track.TILE, n = G.active.length;
-    var live = G.phase === 'countdown' || G.phase === 'racing';
-    cps.forEach(function (idx, k) {
-      var p = Track.tileCenter(idx), x0 = p.x - T / 2, y0 = p.y - T / 2;
-      G.active.forEach(function (car, ci) {
-        var w = T / n, sx = ci * w;
-        if (k < car.nextCp) c.drawImage(G.flagTint[car.name], sx, 0, w, T, x0 + sx, y0, w, T);
-        if (k === car.nextCp && !car.finished && live) {
-          c.save();
-          c.strokeStyle = car.color; c.lineWidth = 3;
-          c.globalAlpha = reducedMotion() ? 0.9 : 0.6 + 0.4 * Math.sin(performance.now() / 180);
-          var inset = 2 + ci * 4;
-          c.strokeRect(x0 + inset, y0 + inset, T - inset * 2, T - inset * 2);
-          c.restore();
-        }
-      });
-    });
-  }
-
-  function drawGhost(c) {
-    if (!G.ghost || G.mode !== 'tt' || G.phase === 'menu') return;
-    var p = G.ghost.at(G.phase === 'countdown' ? 0 : G.raceMs);
-    if (!p) return;
-    c.save();
-    c.globalAlpha = GHOST_ALPHA;
-    drawBitmapCenteredAtLocationWithRotation(c, G.pics.p1, p.x, p.y, p.a);
-    c.restore();
-  }
-
-  function drawPopups(c) {
-    G.popups.forEach(function (p) {
-      c.save();
-      c.font = '18px ' + Arcade.theme.fontHud; c.textBaseline = 'middle';
-      var w = c.measureText(p.text).width + 12;
-      var x = Math.min(Math.max(p.car.x + 26, 4), Track.COLS * Track.TILE - w - 4);
-      var y = Math.min(Math.max(p.car.y - 30, 14), Track.ROWS * Track.TILE - 14);
-      c.fillStyle = 'rgba(4, 9, 10, 0.75)'; c.fillRect(x, y - 12, w, 24);
-      c.fillStyle = p.color; c.fillText(p.text, x + 6, y + 1);
-      c.restore();
-    });
+  // Look about 0.4 s of travel ahead and pull back with speed. Only the lead is eased, so the car itself never swims.
+  function follow(c, m, dt) {
+    var b = blend(c), sp = Math.hypot(c.vx, c.vy), k = Math.min(1, 620 / Math.max(1, sp)) * 0.40, e = 1 - Math.exp(-dt * 2.6);
+    m.lx += (c.vx * k - m.lx) * e; m.ly += (c.vy * k * 0.8 - m.ly) * e;
+    var want = 1 - Math.min(1, sp / 640) * 0.20 - (c.boosting ? 0.03 : 0);
+    m.zoom += (want - m.zoom) * (1 - Math.exp(-dt * 1.6));
+    m.x = b.x + m.lx; m.y = b.y + m.ly;
   }
 
   function draw(c) {
-    if (!G.loaded) return;
-    c.drawImage(G.trackCanvas, 0, 0);
-    c.drawImage(G.skidCanvas, 0, 0);
-    if (G.phase !== 'menu') {
-      drawCheckpoints(c);
-      drawGhost(c);
-      G.active.forEach(function (car) { car.draw(c); });
-      drawPopups(c);
-    }
-    if (G.phase === 'countdown') {
-      Arcade.ui.banner(c, String(3 - Math.floor(G.countMs / 1000)), { size: 72, color: Arcade.theme.brassHi });
-    } else if (G.phase === 'racing' && G.raceMs < GO_MS) {
-      Arcade.ui.banner(c, 'GO!', { size: 72, color: Arcade.theme.green });
-    }
-    syncEngines();
+    if (!G) return;
+    var n = G.players.length, vw = W / n;
+    var cars = G.cars.map(function (k) { var b = blend(k); return { x: b.x, y: b.y, z: b.z, a: b.a, shape: k.shape, paint: k.paint, tier: k.drift ? PHYSICS.tierOf(k.charge) : 0, boosting: k.boosting }; });
+    G.players.forEach(function (p, i) {
+      var v = { x: i * vw, y: 0, w: vw, h: H }, cam = { x: G.cams[i].x, y: G.cams[i].y, zoom: G.cams[i].zoom };
+      SCENE.clampCam(G.T, cam, v); SCENE.draw(c, v, cam, G.T, cars, G.t, G.fx);
+      if (G.state !== 'menu') hud(c, v, p);
+    });
+    if (G.state !== 'menu') map(c);
   }
 
-  // Small debug/test handle (read-only use).
-  window.CarRacing = { state: G };
+  // ------------------------------------------------------------------ HUD
+  function text(c, s, x, y, size, col, align) {
+    c.font = '700 ' + size + 'px ' + FONT; c.textAlign = align || 'left'; c.textBaseline = 'alphabetic'; c.lineWidth = size / 5; c.lineJoin = 'round';
+    c.strokeStyle = 'rgba(18,12,30,.85)'; c.strokeText(s, x, y); c.fillStyle = col; c.fillText(s, x, y);
+  }
+  function hud(c, v, p) {
+    var k = hudK, x = v.x + 24, r = v.x + v.w - 24;
+    if (G.mode !== 'trial') {
+      var s = String(place(p)); text(c, s, x, 22 + 50 * k, 62 * k, '#ffd58a');
+      text(c, '/' + G.cars.length, x + 40 * k, 22 + 50 * k, 26 * k, '#f4efe6');
+      text(c, 'Lap ' + Math.min(G.laps, p.lap + 1) + '/' + G.laps, x, 22 + 80 * k, 22 * k, '#f4efe6');
+    }
+    text(c, (p.done || G.t).toFixed(2), r, 22 + 24 * k, 30 * k, '#f4efe6', 'right');
+    var bw = 268 * Math.min(k, 1.25), bx = v.x + v.w / 2 - bw / 2, by = H - 44;
+    c.fillStyle = 'rgba(18,12,30,.7)'; c.beginPath(); c.roundRect(bx, by, bw, 22, 11); c.fill();
+    c.fillStyle = p.boosting ? '#fff' : p.tank >= PHYSICS.TANK_MIN ? '#5fd6ff' : '#4a6a8a'; c.beginPath(); c.roundRect(bx + 4, by + 4, Math.max(14, (bw - 8) * p.tank), 14, 7); c.fill();
+    G.msgs.forEach(function (m) { if (m.c === p && (G.clock - m.at < 1.2 || p.done)) text(c, m.text, v.x + v.w / 2, portrait ? 22 + 126 * k : 64, 38 * k, m.col, 'center'); });
+  }
+  function map(c) {
+    var T = G.T, b = T.box, k = Math.min(170 / (b[2] - b[0]), 120 / (b[3] - b[1])), ox = W - 24 - (b[2] - b[0]) * k, oy = H - 24 - (b[3] - b[1]) * k;
+    if (!T.map) { T.map = new Path2D(); for (var i = 0; i < T.n; i += 4) T.map.lineTo(T.x[i], T.y[i]); T.map.closePath(); }
+    c.save(); c.translate(ox, oy); c.scale(k, k); c.translate(-b[0], -b[1]); c.lineJoin = 'round';
+    c.strokeStyle = 'rgba(18,12,30,.75)'; c.lineWidth = 11 / k; c.stroke(T.map); c.strokeStyle = '#f4efe6'; c.lineWidth = 5 / k; c.stroke(T.map);
+    G.cars.forEach(function (q) { c.fillStyle = q.paint; c.strokeStyle = '#120c1e'; c.lineWidth = 2 / k; c.beginPath(); c.arc(q.x, q.y, (q.player ? 7 : 5) / k, 0, 7); c.fill(); c.stroke(); });
+    c.restore();
+  }
+
+  // ------------------------------------------------------------------ menus
+  function cycle(list, key) { return function (d) { pick[key] = list[(list.indexOf(pick[key]) + d + list.length) % list.length]; }; }
+  function showMenu() {
+    if (!G) begin();
+    G.state = 'menu';
+    var ids = TRACKS.list.map(function (d) { return d.id; });
+    UI.menu({ title: 'Car Racing', rows: [
+      { label: 'Go', main: true, go: start },
+      { label: 'Track', value: function () { return TRACKS.get(pick.track).name; }, step: cycle(ids, 'track') },
+      { label: 'Mode', value: function () { return MODE[pick.mode]; }, step: cycle(Object.keys(MODE), 'mode') },
+      { label: 'Rivals', value: function () { return LEVEL[pick.level]; }, step: cycle(Object.keys(LEVEL), 'level') },
+      { label: 'Car', value: function () { return PHYSICS.CARS[pick.car].name; }, step: cycle(Object.keys(PHYSICS.CARS), 'car') }
+    ] });
+  }
+  function showResult() {
+    var p = G.players[0];
+    UI.menu({ kicker: G.T.name, title: G.mode === 'trial' ? p.done.toFixed(2) + ' s' : nth(place(p)) + ' of ' + G.cars.length, backKey: 'KeyM', back: showMenu,
+      rows: [{ label: 'Again', main: true, go: start }, { label: 'Menu', go: showMenu }] });
+  }
+  function onPause(p) {
+    if (!p) return;
+    Arcade.ui.hideOverlay();
+    if (UI.open()) { Arcade.pause(false); return; }
+    var on = function () { UI.close(); Arcade.pause(false); };
+    UI.menu({ title: 'Paused', backKey: 'KeyP', back: on, rows: [{ label: 'Continue', main: true, go: on }, { label: 'Start again', go: start }, { label: 'Menu', go: function () { Arcade.pause(false); showMenu(); } }] });
+  }
+
+  function fit() { var r = document.getElementById('gameCanvas').getBoundingClientRect(); hudK = Math.max(1, Math.min(1.7, 0.72 * W / Math.max(1, r.width))); }
+  addEventListener('resize', fit); fit();
+
+  // For tests: CarRacing.goto('snow-1', 'trial'), CarRacing.auto(true), CarRacing.run(10), CarRacing.debug()
+  window.CarRacing = {
+    debug: function () { return G; },
+    goto: function (track, mode, level) { pick.track = track; if (mode) pick.mode = mode; if (level) pick.level = level; start(); return G; },
+    auto: function (v) { auto = !!v; },
+    run: function (s) { for (var i = 0; i < Math.round(s * 60); i++) update(1 / 60); return G; }
+  };
+  showMenu(); Arcade.loop(update, draw);
 })();
