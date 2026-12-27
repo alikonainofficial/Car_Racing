@@ -18,6 +18,7 @@
 
   var pick = { track: 'coast-1', mode: 'race', level: 'gentle', car: 'comet', paint: 'crimson', ghost: 'best', car2: 'comet', field: 'yes' };
   var match = null; // two players: { wins: [0, 0], race: 1 }
+  var volume = { music: 0.8, engines: 0.7, effects: 0.9 };
   var losses = {}; // in a row, for each track
   var G = null, auto = false, hudK = 1, detail = 2, fixed = false, clock = 0;
 
@@ -93,7 +94,7 @@
       var s = slot(n), q = slot(n + 1); if (two) { addPlayer('Player 1', pick.car, ART.PAINT.crimson, s[0], s[1], 0); addPlayer('Player 2', pick.car2, ART.PAINT.cobalt, q[0], q[1], 1); } else addPlayer('You', pick.car, ART.PAINT[pick.paint], s[0], s[1]);
     }
     document.documentElement.style.setProperty('--page', PAGE[T.world]);
-    SCENE.warm(T, view(0), wait > 1 || !T.scene ? 1e9 : 0); UI.close(); document.body.classList.remove('cr-menu');
+    SCENE.warm(T, view(0), wait > 1 || !T.scene ? 1e9 : 0); UI.close(); document.body.classList.remove('cr-menu'); SOUND.scene(G); SOUND.again();
   }
   // Your best lap is the ghost. Before there is one, or if you ask for it, it is the next medal you need.
   function haunt(T) {
@@ -102,16 +103,21 @@
     if (best && pick.ghost === 'best') { G.ghost = GHOST.player(best); G.ghost.paint = ART.PAINT[best.paint] || ART.PAINT.crimson; G.ghost.name = 'Your best'; }
     else G.ghost = GHOST.medal(T, next);
   }
+  function showSound(back) {
+    var row = function (label, key) { return { label: label, level: function () { return Math.round(volume[key] * 10); }, set: function (v) { volume[key] = v / 10; SOUND.volume(volume); if (key !== 'music') SOUND.fx(key === 'effects' ? 'tier' : 'bump', 2); } }; };
+    UI.menu({ title: 'Sound', backKey: 'KeyM', back: back, rows: [row('Music', 'music'), row('Engines', 'engines'), row('Effects', 'effects'), { label: 'Done', main: true, go: back }] });
+  }
   function start() { input.down = {}; for (var k in UI.hold) UI.hold[k] = false; begin(3); Arcade.pause(false); }
   function fresh() { match = { wins: [0, 0], race: 1 }; start(); }
   function restart() { if (G && G.state !== 'menu') begin(pick.mode === 'trial' ? 1 : 3); } // keys that are held stay held
 
   // Before GO: remember when each player last pressed the throttle. Touch drives by itself, so there the boost button counts.
   function waiting(dt) {
+    var whole = Math.ceil(G.count); if (whole !== G.beep) { G.beep = whole; SOUND.fx('countdown', whole); }
     G.count -= dt;
     G.players.forEach(function (p) { var i = read(p), g = hands === 'touch' ? i.boost : i.gas; if (g && !p.gasWas) p.gasAt = Math.max(0, G.count); if (!g) p.gasAt = undefined; p.gasWas = g; });
     if (G.count > 0) return;
-    G.count = 0; G.go = G.clock;
+    G.count = 0; G.go = G.clock; SOUND.fx('go');
     if (!auto) G.players.forEach(function (p) { p.st = 0; if (PHYSICS.launch(p, p.gasAt)) say(p, 'Perfect start', '#8affc8'); });
   }
 
@@ -150,6 +156,7 @@
       G.fresh = false; G.lap = G.rec.done(p, p.done, p.shape, pick.paint);
       G.medal = GHOST.medalFor(G.T, p.done); G.record = !G.best || p.done < G.best.time;
       if (G.record) GHOST.save(G.T.id, G.lap);
+      SOUND.finish(G.medal > 0 || G.record); if (G.medal) SOUND.fx('medal', G.medal);
       store.bumpPlays();
     }
   }
@@ -169,20 +176,24 @@
     if (c.lap >= G.laps) {
       c.done = G.t + DT; G.order.push(c);
       if (G.mode !== 'trial') c.ghost = true; // it drives on, but blocks nobody
-      if (c.player) { G.fresh = G.mode === 'trial'; say(c, G.mode === 'trial' ? c.done.toFixed(2) + ' s' : 'Finished ' + nth(G.order.length)); if (G.players.every(function (p) { return p.done; })) G.endAt = G.clock + 1.6; else G.endAt = G.clock + 14; } // the other player gets a little longer
-    } else if (c.player) { if (c.lap === G.laps - 1) { G.banner = { c: c, at: G.clock }; c.stats.last = place(c) === G.cars.length; } else say(c, 'Lap ' + (c.lap + 1)); }
+      if (c.player) { SOUND.fx('finish', 0, side(c)); SOUND.fx('cheer'); if (G.mode !== 'trial' && G.players.every(function (p) { return p.done; })) SOUND.finish(G.players.length > 1 || G.order.length === 1); G.fresh = G.mode === 'trial'; say(c, G.mode === 'trial' ? c.done.toFixed(2) + ' s' : 'Finished ' + nth(G.order.length)); if (G.players.every(function (p) { return p.done; })) G.endAt = G.clock + 1.6; else G.endAt = G.clock + 14; } // the other player gets a little longer
+    } else if (c.player) { if (c.lap === G.laps - 1) { G.banner = { c: c, at: G.clock }; SOUND.fx('finalLap', 0, side(c)); c.stats.last = place(c) === G.cars.length; } else { say(c, 'Lap ' + (c.lap + 1)); SOUND.fx('lap', 0, side(c)); } }
   }
 
   // A finish that is about to be decided by less than a quarter of a second: 0.6 s of slow motion as the cars cross
   function photo() {
     if (G.photo || G.mode === 'trial') return;
     var left = function (c) { return c.done ? 0 : (G.laps * G.T.len - c.dist) / Math.max(200, c.f); };
-    G.players.forEach(function (p) { if (p.done || left(p) > 0.3) return; G.cars.forEach(function (o) { if (o === p) return; var a = o.done ? o.done - G.t : left(o); if (Math.abs(a - left(p)) < 0.25 && Math.min(left(p), left(o)) < 0.1) { G.photo = G.clock; } }); });
+    G.players.forEach(function (p) { if (p.done || left(p) > 0.3) return; G.cars.forEach(function (o) { if (o === p) return; var a = o.done ? o.done - G.t : left(o); if (Math.abs(a - left(p)) < 0.25 && Math.min(left(p), left(o)) < 0.1) { G.photo = G.clock; SOUND.fx('slowmo'); } }); });
   }
+
+  // On a split screen player 1 is heard on the left and player 2 on the right
+  function side(c) { return G.players.length > 1 ? (c === G.players[0] ? -0.5 : 0.5) : 0; }
 
   function happened(c, e) {
     EFFECTS.event(G.fx, c, e, c.player && !c.done ? G.cams[G.players.indexOf(c)] : null);
     if (!c.player || c.done) return;
+    SOUND.event(c, e, side(c));
     var s = c.stats;
     if (e.type === 'drift') s.now = 0;
     if (e.type === 'driftEnd' && e.tier) { s.drift = Math.max(s.drift, s.now); if (e.tier === 3) s.violet = true; }
@@ -223,7 +234,7 @@
     m.kick = Math.max(0, (m.kick || 0) - dt / 0.4); m.shake = Math.max(0, (m.shake || 0) - dt * 16);
     m.x = b.x + m.lx; m.y = b.y + m.ly;
     // what the HUD shows runs a little behind the truth, so that a change can be seen
-    var s = c.shown, now = place(c); if (now !== s.place) { if (s.place && G.t > 1) { s.flip = G.clock; s.up = now < s.place; } s.place = now; }
+    var s = c.shown, now = place(c); if (now !== s.place) { if (s.place && G.t > 1) { s.flip = G.clock; s.up = now < s.place; SOUND.fx(s.up ? 'pass' : 'lose', 0, side(c)); } s.place = now; }
     s.tank += (c.tank - s.tank) * (1 - Math.exp(-dt * (c.tank < s.tank ? 30 : 5))); s.rush += ((c.boosting ? 1 : 0) - s.rush) * (1 - Math.exp(-dt * 7));
   }
 
@@ -255,6 +266,14 @@
     if (n > 1) { c.fillStyle = '#12101c'; c.fillRect(W / 2 - 3, 0, 6, H); }
     if (G.state !== 'menu') map(c);
     pace(performance.now() - t0);
+    listen();
+  }
+
+  // Tell the sound what is near: the crowd (louder when a place was just won), and the train
+  function listen() {
+    var p = G.players[0], crowd = 0, tr = SCENE.train(G.T, clock), m = G.cams[0]; if (G.T.scene) G.T.scene.stands.forEach(function (s) { G.players.forEach(function (q) { crowd = Math.max(crowd, 1 / (1 + Math.pow(Math.hypot(s.x - q.x, s.y - q.y) / 330, 2))); }); });
+    var d = tr ? Math.hypot(tr.x - 300 - m.x, tr.y - m.y) : 0;
+    SOUND.frame(G, { paused: Arcade.isPaused(), hidden: document.hidden, crowd: crowd > 0.06 ? crowd : 0, joy: p.shown.up && G.clock - p.shown.flip < 2 || G.state === 'result' ? 1 : 0, train: tr ? { near: 1 / (1 + Math.pow(d / 620, 2)), x: 0 } : null });
   }
 
   // ------------------------------------------------------------------ HUD
@@ -326,7 +345,8 @@
       race && { label: 'Rivals', value: function () { return LEVEL[pick.level]; }, step: cycle(Object.keys(LEVEL), 'level') },
       !race && { label: 'Ghost', value: function () { return pick.ghost === 'best' ? 'My best lap' : 'Next medal'; }, step: cycle(['best', 'medal'], 'ghost') },
       { label: two ? 'Player 1' : 'Car', value: function () { return PHYSICS.CARS[pick.car].name; }, step: cycle(Object.keys(PHYSICS.CARS), 'car') },
-      two && { label: 'Player 2', value: function () { return PHYSICS.CARS[pick.car2].name; }, step: cycle(Object.keys(PHYSICS.CARS), 'car2') }
+      two && { label: 'Player 2', value: function () { return PHYSICS.CARS[pick.car2].name; }, step: cycle(Object.keys(PHYSICS.CARS), 'car2') },
+      { label: 'Sound', go: function () { showSound(function () { showMenu(); }); } }
     ].filter(Boolean) });
   }
   // Best of three. The race goes to whichever of the two players was ahead.
@@ -367,10 +387,16 @@
     if (!p) return;
     Arcade.ui.hideOverlay();
     if (UI.open()) { Arcade.pause(false); return; }
+    paused();
+  }
+  function paused() {
     var on = function () { UI.close(); document.body.classList.remove('cr-menu'); Arcade.pause(false); };
     document.body.classList.add('cr-menu');
-    UI.menu({ title: 'Paused', keys: { KeyR: function () { Arcade.restart(); } }, backKey: 'KeyP', back: on, rows: [{ label: 'Continue', main: true, go: on }, { label: 'Start again', go: start }, { label: 'Menu', go: function () { Arcade.pause(false); showMenu(); } }] });
+    UI.menu({ title: 'Paused', keys: { KeyR: function () { Arcade.restart(); } }, backKey: 'KeyP', back: on, rows: [{ label: 'Continue', main: true, go: on }, { label: 'Start again', go: start }, { label: 'Sound', go: function () { showSound(paused); } }, { label: 'Menu', go: function () { Arcade.pause(false); showMenu(); } }] });
   }
+
+  // Browsers allow sound only after a key or a press.
+  ['keydown', 'pointerdown'].forEach(function (n) { addEventListener(n, function () { SOUND.volume(volume); SOUND.live(); }, true); });
 
   function fit() { var r = document.getElementById('gameCanvas').getBoundingClientRect(); hudK = Math.max(1, Math.min(1.7, 0.72 * W / Math.max(1, r.width))); }
   // The canvas can't change shape once the shell has it. So when a phone is turned: pause a race, and load again from the menu.

@@ -26,14 +26,16 @@
     e.stopPropagation();
     if (/^(Arrow|Space|Enter|Escape)/.test(k)) e.preventDefault();
     Arcade.sfx._unlock();
-    if (k === 'ArrowDown' || k === 'KeyS') focus(at + 1);
-    else if (k === 'ArrowUp' || k === 'KeyW') focus(at - 1);
+    if (k === 'ArrowDown' || k === 'KeyS') { focus(at + 1); snd('move'); }
+    else if (k === 'ArrowUp' || k === 'KeyW') { focus(at - 1); snd('move'); }
     else if ((k === 'ArrowLeft' || k === 'KeyA') && it && it.step) it.step(-1);
     else if ((k === 'ArrowRight' || k === 'KeyD') && it && it.step) it.step(1);
     else if ((k === 'Enter' || k === 'Space') && it && !e.repeat) it.pick();
     else if (now.keys && now.keys[k] && !e.repeat) now.keys[k]();
     else if ((k === 'Escape' || k === now.backKey) && now.back && !e.repeat) now.back();
   }
+
+  function snd(n) { if (root.SOUND) root.SOUND.fx(n); }
 
   function menu(o) {
     now = o; items = []; layer.textContent = '';
@@ -42,15 +44,19 @@
     box.appendChild(el('h1', 'cr-title', o.title));
     (o.lines || []).forEach(function (l) { box.appendChild(el('div', 'cr-line', l)); });
     (o.rows || []).forEach(function (r, i) {
-      var b = el('button', r.step ? 'cr-row' : 'cr-go' + (r.main ? ' main' : '')); b.type = 'button';
+      var b = el('button', r.step || r.level ? 'cr-row' : 'cr-go' + (r.main ? ' main' : '')); b.type = 'button';
       var it = { el: b };
-      if (r.step) {
-        var v = el('span', 'v', r.value());
+      if (r.step || r.level) {
+        var v = el('span', 'v', r.level ? '' : r.value());
         b.appendChild(el('span', 'k', r.label)); b.appendChild(el('span', 'a', '◀')); b.appendChild(v); b.appendChild(el('span', 'a', '▶'));
-        it.step = function (d) { r.step(d); v.textContent = r.value(); };
+        if (r.level) { // a slider: 0..10, by keys, or by dragging
+          v.textContent = ''; var bar = el('input', 'cr-slide'); bar.type = 'range'; bar.min = 0; bar.max = 10; bar.step = 1; bar.tabIndex = -1; bar.value = r.level(); bar.setAttribute('aria-label', r.label); v.appendChild(bar);
+          bar.addEventListener('input', function () { r.set(+bar.value); }); bar.addEventListener('click', function (e) { e.stopPropagation(); focus(i); });
+        }
+        it.step = function (d) { if (r.level) { r.set(Math.max(0, Math.min(10, r.level() + d))); bar.value = r.level(); return; } r.step(d); v.textContent = r.value(); snd('move'); };
         it.pick = function () { it.step(1); };
         b.addEventListener('click', function (e) { focus(i); it.step(e.clientX && e.clientX < v.getBoundingClientRect().left ? -1 : 1); });
-      } else { b.textContent = r.label; it.pick = r.go; b.addEventListener('click', r.go); }
+      } else { b.textContent = r.label; it.pick = function () { snd('select'); r.go(); }; b.addEventListener('click', it.pick); }
       b.addEventListener('focus', function () { if (at !== i) focus(i); });
       box.appendChild(b); items.push(it);
     });

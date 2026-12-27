@@ -594,6 +594,8 @@
       for (var k = 0; k < 4; k++) { var n = (k + 1) % 4; if (!faces(B[k], B[n], U[k])) continue; fill(c, [B[k], B[n], U[n], U[k]], '#c9d2ff'); if (k % 2 === 0) for (var w = 0; w < 6; w++) { var L = function (u, v) { return [B[k][0] + (B[n][0] - B[k][0]) * u + (U[k][0] - B[k][0]) * v, B[k][1] + (U[k][1] - B[k][1]) * v]; }; fill(c, [L((w + 0.2) / 6, 0.35), L((w + 0.8) / 6, 0.35), L((w + 0.8) / 6, 0.8), L((w + 0.2) / 6, 0.8)], '#ffe08a'); } }
       fill(c, U, '#e9ecff'); fill(c, [0, 1, 2, 3].map(function (m) { var o = [[x + 6, -10], [x + 132, -10], [x + 132, 10], [x + 6, 10]][m]; return P(o[0], r.y + o[1], Z1); }), '#b9c2f5'); line(c, [P(x + 8, r.y, Z1), P(x + 130, r.y, Z1)], 4, '#29d8ff'); }
   }
+  // Where the front of the train is now, or null. Same sum as in railway().
+  function train(T, t) { var r = T.scene && T.scene.rail; return r ? { x: r.x0 + (t * 560) % (r.x1 - r.x0 + 5200), y: r.y } : null; }
   function skiLift(c, l, P, near, t) { var C = Math.cos(l.a), D = Math.sin(l.a), n = Math.round(l.len / 380); [-22, 22].forEach(function (s) { var p = []; for (var i = 0; i <= n * 4; i++) { var u = i / (n * 4) * l.len, sag = Math.abs(Math.sin(i / 4 * Math.PI)) * 10; p.push(P(l.x + C * u - D * s, l.y + D * u + C * s, 104 - sag)); } line(c, p, 2, '#3c4766'); });
     for (var i = 0, N = Math.floor(l.len / 130) * 2; i < N; i++) { var s = i % 2 ? 22 : -22, u = ((i >> 1) * 130 + (i % 2 ? t * 42 : -t * 42)) % l.len; if (u < 0) u += l.len; var x = l.x + C * u - D * s, y = l.y + D * u + C * s; if (!near(x, y, 60)) continue; var a = P(x, y, 98), b = P(x, y, 78), k = b[2]; line(c, [a, b], 2.5, '#3c4766'); P.turn(c, l.a + Math.sin(t * 1.5 + i) * 0.08, k, b[0], b[1]); c.fillStyle = '#e0583a'; c.beginPath(); c.roundRect(-7, -14, 14, 28, 4); c.fill(); c.fillStyle = '#ffd35a'; c.fillRect(-7, -11, 5, 22); if (i % 3 === 0) { c.fillStyle = '#2f62d9'; c.beginPath(); c.arc(0, -5, 5, 0, TAU); c.fill(); c.fillStyle = '#2f9d6a'; c.beginPath(); c.arc(0, 6, 5, 0, TAU); c.fill(); } P.back(c); } }
   function cart(c, m, P, near, t, W, Z) { var u = (0.5 - 0.5 * Math.cos(t * 0.22)) * (m.len - 120) + 60, C = Math.cos(m.a), D = Math.sin(m.a); for (var i = 0; i < 3; i++) { var x = m.x + C * (u - i * 46 + 46), y = m.y + D * (u - i * 46 + 46); if (!near(x, y, 60)) continue; c.globalAlpha = W.shadow; fill(c, rect(x + W.sun[0] * 14, y + W.sun[1] * 14, 40, 28, m.a).map(function (p) { return P(p[0], p[1], 0); }), W.shade); c.globalAlpha = 1;
@@ -647,5 +649,5 @@
       if (kind === 'rain') { c.strokeStyle = 'rgba(170,205,255,' + 0.26 * sp + ')'; c.lineWidth = 1.5; c.stroke(p); } else { c.fillStyle = kind === 'snow' ? 'rgba(255,255,255,' + 0.75 * sp + ')' : 'rgba(255,214,160,.30)'; c.fill(p); } }
   }
 
-  root.SCENE = { LOOK: LOOK, ROAD: ROAD, prepare: prepare, warm: warm, draw: draw, clampCam: clampCam, clearance: clearance };
+  root.SCENE = { LOOK: LOOK, ROAD: ROAD, prepare: prepare, warm: warm, draw: draw, train: train, clampCam: clampCam, clearance: clearance };
 })(typeof window !== 'undefined' ? window : globalThis);

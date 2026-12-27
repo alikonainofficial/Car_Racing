@@ -63,3 +63,5 @@ html.arcade-html body.arcade-body { background: var(--page); color: #f4efe6; fon
   .cr-tools { top: auto; bottom: calc(100dvh - 112px); pointer-events: auto; left: auto; right: 6px; flex-direction: column; gap: 8px; }
   .cr-tool { width: 52px; height: 46px; opacity: .8; }
 }
+
+.cr-slide { width: 100%; height: 30px; margin: 0; accent-color: #ffd58a; background: transparent; cursor: pointer; }
