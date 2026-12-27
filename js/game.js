@@ -15,7 +15,7 @@
   UI.init();
   document.documentElement.style.setProperty('--ar', W / H);
 
-  var pick = { track: 'coast-1', mode: 'race', level: 'gentle', car: 'comet', paint: 'crimson' };
+  var pick = { track: 'coast-1', mode: 'race', level: 'gentle', car: 'comet', paint: 'crimson', ghost: 'best' };
   var G = null, auto = false, hudK = 1;
 
   // ------------------------------------------------------------------ controls
@@ -82,7 +82,7 @@
   function begin(wait) {
     var T = TRACKS.get(pick.track);
     G = { T: T, mode: pick.mode, level: pick.level, laps: pick.mode === 'trial' ? 1 : 3, state: 'race', cars: [], players: [], cams: [], order: [], msgs: [], count: wait, t: 0, acc: 0, clock: 0, fx: EFFECTS.create(T) };
-    if (pick.mode === 'trial') addPlayer('You', pick.car, ART.PAINT[pick.paint], -0.004, 0);
+    if (pick.mode === 'trial') { addPlayer('You', pick.car, ART.PAINT[pick.paint], -0.004, 0); haunt(T); }
     else {
       var slot = function (i) { return [-(60 + (i >> 1) * 110 + (i % 2) * 55) / T.len, i % 2 ? 0.42 : -0.42]; };
       DRIVER.RIVALS.forEach(function (r, i) { var s = slot(i), c = addCar(r.name, r.car, r.paint, s[0], s[1]), st = DRIVER.styleFor(r, pick.level); st.seed = i * 3.7 + 1; c.brain = DRIVER.brain(st); });
@@ -90,6 +90,13 @@
     }
     document.documentElement.style.setProperty('--page', PAGE[T.world]);
     SCENE.prepare(T); UI.close(); document.body.classList.remove('cr-menu');
+  }
+  // Your best lap is the ghost. Before there is one, or if you ask for it, it is the next medal you need.
+  function haunt(T) {
+    var best = GHOST.load(T.id), next = Math.min(3, best ? GHOST.medalFor(T, best.time) : 0);
+    G.best = best; G.next = next; G.rec = GHOST.recorder();
+    if (best && pick.ghost === 'best') { G.ghost = GHOST.player(best); G.ghost.paint = ART.PAINT[best.paint] || ART.PAINT.crimson; G.ghost.name = 'Your best'; }
+    else G.ghost = GHOST.medal(T, next);
   }
   function start() { input.down = {}; for (var k in UI.hold) UI.hold[k] = false; begin(3); Arcade.pause(false); }
   function restart() { if (G && G.state !== 'menu') begin(pick.mode === 'trial' ? 1 : 3); } // keys that are held stay held
@@ -111,23 +118,40 @@
 
   // One fixed step of the whole race. The order of things is the same as in tools/lib.js, so lap times match it.
   function tick() {
+    var p0 = G.players[0];
+    if (G.rec && !p0.done) G.rec.step(p0, G.t);
     G.cars.forEach(function (c) {
       c.px = c.x; c.py = c.y; c.pz = c.z; c.pa = c.a;
       PHYSICS.step(c, think(c), G.T, G.t).forEach(function (e) { if (e.type === 'lap') lapDone(c); });
       if (PHYSICS.lost(c)) PHYSICS.rescue(c, G.T);
     });
+    if (G.rec && !p0.done || G.fresh) point(p0);
     PHYSICS.interact(G.cars, G.T);
     G.cars.forEach(function (c) { EFFECTS.follow(G.fx, c); c.events.forEach(function (e) { happened(c, e); }); });
     EFFECTS.age(G.fx);
     G.t += DT;
   }
 
+  // One of the 8 points round the lap: how far ahead of the ghost, or behind it?
+  function point(p) {
+    var i = G.rec.pass(p, G.T, G.t + DT); if (i < 0) return;
+    var d = G.rec.splits[i] - G.ghost.splits[i];
+    G.gap = { d: d, at: G.clock };
+    if (G.fresh) { // the finish
+      G.fresh = false; G.lap = G.rec.done(p, p.done, p.shape, pick.paint);
+      G.medal = GHOST.medalFor(G.T, p.done); G.record = !G.best || p.done < G.best.time;
+      if (G.record) GHOST.save(G.T.id, G.lap);
+      store.bumpPlays();
+    }
+  }
+  function signed(d) { return (d < 0 ? '−' : '+') + Math.abs(d).toFixed(2); }
+
   function lapDone(c) {
     if (c.done) return;
     if (c.lap >= G.laps) {
       c.done = G.t + DT; G.order.push(c);
       if (G.mode !== 'trial') c.ghost = true; // it drives on, but blocks nobody
-      if (c.player) { say(c, G.mode === 'trial' ? c.done.toFixed(2) + ' s' : 'Finished ' + nth(G.order.length)); G.endAt = G.clock + 1.6; }
+      if (c.player) { G.fresh = G.mode === 'trial'; say(c, G.mode === 'trial' ? c.done.toFixed(2) + ' s' : 'Finished ' + nth(G.order.length)); G.endAt = G.clock + 1.6; }
     } else if (c.player) say(c, c.lap === G.laps - 1 ? 'Final lap' : 'Lap ' + (c.lap + 1));
   }
 
@@ -172,6 +196,8 @@
     if (!G) return;
     var n = G.players.length, vw = W / n;
     var cars = G.cars.map(function (k) { var b = blend(k); return { x: b.x, y: b.y, z: b.z, a: b.a, shape: k.shape, paint: k.paint, tier: k.drift ? PHYSICS.tierOf(k.charge) : 0, boosting: k.boosting, blink: k.safe > 0 && Math.floor(G.clock * 8) % 2 === 1 }; }).filter(function (k) { return !k.blink; });
+    var gh = G.ghost && G.state !== 'menu' && G.ghost.at(G.t); G.seen = gh || null;
+    if (gh) { var q = G.players[0]; cars.unshift({ x: gh.x, y: gh.y, z: 0, a: gh.a, shape: G.ghost.car, paint: G.ghost.paint, ghost: true, fade: 0.5 * Math.min(1, Math.max(0, (Math.hypot(gh.x - q.x, gh.y - q.y) - 14) / 70)) }); }
     G.players.forEach(function (p, i) {
       var v = { x: i * vw, y: 0, w: vw, h: H }, cam = { x: G.cams[i].x, y: G.cams[i].y, zoom: G.cams[i].zoom };
       SCENE.clampCam(G.T, cam, v); SCENE.draw(c, v, cam, G.T, cars, G.t, G.fx);
@@ -193,6 +219,11 @@
       text(c, 'Lap ' + Math.min(G.laps, p.lap + 1) + '/' + G.laps, x, 22 + 80 * k, 22 * k, '#f4efe6');
     }
     text(c, (p.done || G.t).toFixed(2), r, 22 + 24 * k, 30 * k, '#f4efe6', 'right');
+    if (G.mode === 'trial') {
+      text(c, G.ghost.name + ' ' + G.ghost.time.toFixed(2), r, 22 + 52 * k, 20 * k, '#d9cfe6', 'right');
+      var goal = GHOST.MEDALS[G.next]; if (G.ghost.name !== goal.name && !(G.best && GHOST.medalFor(G.T, G.best.time) === 4)) text(c, goal.name + ' ' + G.T.def.medals[G.next].toFixed(2), r, 22 + 78 * k, 20 * k, goal.paint, 'right');
+      if (G.gap && G.clock - G.gap.at < 1.8) text(c, signed(G.gap.d), x, 22 + 34 * k, 40 * k, G.gap.d <= 0 ? '#8affc8' : '#ff8f7a');
+    }
     var bw = 268 * Math.min(k, 1.25), bx = v.x + v.w / 2 - bw / 2 - (portrait ? 60 : 0), by = H - 44;
     c.fillStyle = 'rgba(18,12,30,.7)'; c.beginPath(); c.roundRect(bx, by, bw, 22, 11); c.fill();
     c.fillStyle = p.boosting ? '#fff' : p.tank >= PHYSICS.TANK_MIN ? '#5fd6ff' : '#4a6a8a'; c.beginPath(); c.roundRect(bx + 4, by + 4, Math.max(14, (bw - 8) * p.tank), 14, 7); c.fill();
@@ -208,6 +239,7 @@
     if (!T.map) { T.map = new Path2D(); for (var i = 0; i < T.n; i += 4) T.map.lineTo(T.x[i], T.y[i]); T.map.closePath(); }
     c.save(); c.translate(ox, oy); c.scale(k, k); c.translate(-b[0], -b[1]); c.lineJoin = 'round';
     c.strokeStyle = 'rgba(18,12,30,.75)'; c.lineWidth = 11 / k; c.stroke(T.map); c.strokeStyle = '#f4efe6'; c.lineWidth = 5 / k; c.stroke(T.map);
+    if (G.seen) { c.fillStyle = 'rgba(244,239,230,.55)'; c.strokeStyle = '#120c1e'; c.lineWidth = 2 / k; c.beginPath(); c.arc(G.seen.x, G.seen.y, 5 / k, 0, 7); c.fill(); c.stroke(); }
     G.cars.forEach(function (q) { c.fillStyle = q.paint; c.strokeStyle = '#120c1e'; c.lineWidth = 2 / k; c.beginPath(); c.arc(q.x, q.y, (q.player ? 7 : 5) / k, 0, 7); c.fill(); c.stroke(); });
     c.restore();
   }
@@ -224,12 +256,18 @@
       { label: 'Track', value: function () { return TRACKS.get(pick.track).name; }, step: cycle(ids, 'track') },
       { label: 'Mode', value: function () { return MODE[pick.mode]; }, step: cycle(Object.keys(MODE), 'mode') },
       { label: 'Rivals', value: function () { return LEVEL[pick.level]; }, step: cycle(Object.keys(LEVEL), 'level') },
+      { label: 'Ghost', value: function () { return pick.ghost === 'best' ? 'My best lap' : 'Next medal'; }, step: cycle(['best', 'medal'], 'ghost') },
       { label: 'Car', value: function () { return PHYSICS.CARS[pick.car].name; }, step: cycle(Object.keys(PHYSICS.CARS), 'car') }
     ] });
   }
   function showResult() {
     var p = G.players[0], title = G.mode === 'trial' ? p.done.toFixed(2) + ' s' : nth(place(p)) + ' of ' + G.cars.length, lines = [];
-    if (G.mode !== 'trial') lines = G.cars.slice().sort(function (a, b) { return place(a) - place(b); }).map(function (c, i) { return (i + 1) + '. ' + c.name + '  ' + (c.done ? c.done.toFixed(2) : 'still racing'); });
+    if (G.mode === 'trial') {
+      if (G.medal) title += '  ' + GHOST.MEDALS[G.medal - 1].icon;
+      lines.push(G.medal ? GHOST.MEDALS[G.medal - 1].name + ' medal' : 'No medal yet');
+      if (G.record && G.best) lines.push('New best, by ' + (G.best.time - p.done).toFixed(2) + ' s'); else if (G.record) lines.push('Your first lap here'); else lines.push(signed(p.done - G.best.time) + ' s against your best');
+      if (G.medal < 4) lines.push(GHOST.MEDALS[G.medal].name + ' is ' + (p.done - G.T.def.medals[G.medal]).toFixed(2) + ' s away');
+    } else lines = G.cars.slice().sort(function (a, b) { return place(a) - place(b); }).map(function (c, i) { return (i + 1) + '. ' + c.name + '  ' + (c.done ? c.done.toFixed(2) : 'still racing'); });
     document.body.classList.add('cr-menu'); UI.announce(title);
     UI.menu({ kicker: G.T.name, title: title, lines: lines, keys: { KeyR: start }, backKey: 'KeyM', back: showMenu,
       rows: [{ label: 'Again', main: true, go: start }, { label: 'Menu', go: showMenu }] });

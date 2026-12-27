@@ -211,7 +211,7 @@
     // cars
     cars.slice().sort(function (a, b) { return a.z - b.z; }).forEach(function (k) { if (!near(k.x, k.y, 120)) return;
       if (k.tier || k.boosting) { var hx = Math.cos(k.a), hy = Math.sin(k.a), col = k.boosting ? '90,205,255' : ['', '70,190,255', '255,160,50', '190,90,255'][k.tier]; c.save(); c.globalCompositeOperation = 'lighter'; [-12, 12].forEach(function (s) { var L = (k.boosting ? 52 : 40), p = P(k.x - hx * L - hy * s, k.y - hy * L + hx * s, k.z + 5), r = (k.boosting ? 30 + 8 * Math.sin(t * 60) : 20) * p[2], g = c.createRadialGradient(p[0], p[1], 0, p[0], p[1], r); g.addColorStop(0, 'rgba(' + col + ',.95)'); g.addColorStop(1, 'rgba(' + col + ',0)'); c.fillStyle = g; c.fillRect(p[0] - r, p[1] - r, r * 2, r * 2); }); c.restore(); }
-      root.ART.drawCar(c, k, P, k.ghost ? 0.42 : 1); });
+      root.ART.drawCar(c, k, P, k.ghost ? (k.fade == null ? 0.42 : k.fade) : 1); });
     // tall things, farthest from the middle first
     var vis = S.props.filter(function (p) { return near(p.x, p.y, p.r * 1.3 + p.z * 0.7); }); vis.forEach(function (p) { p.far = (p.x - cam.x) * (p.x - cam.x) + (p.y - cam.y) * (p.y - cam.y); }); vis.sort(function (a, b) { return b.far - a.far; }).forEach(function (p) { p.draw(c, P, t); });
     // start gantry, above the cars
