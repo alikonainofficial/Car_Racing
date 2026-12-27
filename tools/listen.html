@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Car Racing: listen</title>
+<!-- Every tune, engine, effect and place on its own, and the checks that can be made without ears. Not part of the game. -->
+<style>
+body{margin:0 auto;padding:20px;max-width:1000px;background:#17132a;color:#f4efe6;font:700 15px/1.5 "Pixelify Sans","Silkscreen","Courier New",monospace}
+h1{color:#ffd58a;margin:0 0 4px}h2{color:#ffd58a;margin:26px 0 8px;font-size:20px}p{margin:4px 0;color:#cfc5e0;font-weight:400}
+button,select{font:inherit;color:#f4efe6;background:#2a2440;border:2px solid #57506f;border-radius:9px;padding:8px 12px;margin:3px;cursor:pointer}button:hover{border-color:#ffd58a}button.on{background:#ffd58a;color:#17132a;border-color:#ffd58a}
+label{display:inline-flex;gap:6px;align-items:center;margin:3px 12px 3px 3px}input{accent-color:#ffd58a}pre{white-space:pre-wrap;background:#0e0b1a;padding:12px;border-radius:9px;font-weight:400}
+</style></head><body>
+<h1>Listen</h1><p>Press a tune, an engine, an effect or a place. Press again to stop it.</p>
+<h2>Tunes</h2><div id="tunes"></div><div id="layers"></div><p id="now">Layers change on the next bar line.</p><button id="home">End with a win</button>
+<h2>Engines</h2><div id="engines"></div><label>Speed <input id="rev" type="range" min="0" max="130" value="0" style="width:320px"></label><label><input id="run" type="checkbox" checked> speed up and slow down by itself</label>
+<h2>Tyres</h2><div id="tyres"></div>
+<h2>Effects</h2><div id="fx"></div>
+<h2>Places</h2><div id="air"></div>
+<h2>Checks</h2><button id="check">Run the checks</button><p>Renders every tune and a 10-second race without playing them: peak below 0.95, no layer silent, layers change only on bar lines.</p><pre id="out">not run yet</pre>
+<script src="../js/arcade-shell.js"></script><script src="../js/tracks.js"></script><script src="../js/physics.js"></script><script src="../js/driver.js"></script><script src="../js/score.js"></script><script src="../js/music.js"></script><script src="../js/sound.js"></script>
+<script>
+(function () {
+  'use strict';
+  var $ = function (i) { return document.getElementById(i); }, D = null, eng = null, engName = '', ty = null, tyName = '', air = null, airName = '', tune = '', t0 = 0;
+  var NAMES = { garage: ['Garage'], coast: ['Palm Bay', 'Lighthouse Point'], city: ['Neon Mile', 'Midnight Market'], snow: ['Pine Pass', 'Frozen Lake'], desert: ['Red Canyon', 'Old Mine Run'] }, wish = { arp: true, snare: true, lead: true, final: false };
+  function on() { if (!D) { var c = new (window.AudioContext || window.webkitAudioContext)(); D = SOUND.desk(c); setInterval(function () { D.music.pump(c.currentTime + 0.12); step(); }, 25); } D.ctx.resume(); return D; }
+  function button(box, text, go) { var b = document.createElement('button'); b.textContent = text; b.onclick = function () { go(b); }; $(box).appendChild(b); return b; }
+  function mark(box, b) { [].forEach.call($(box).querySelectorAll('button'), function (x) { x.classList.toggle('on', x === b); }); }
+  Object.keys(NAMES).forEach(function (n) { NAMES[n].forEach(function (s, i) { button('tunes', n === 'garage' ? 'Garage (menus)' : s, function (b) { on(); if (tune === s) { D.music.stop(0.4); tune = ''; mark('tunes'); return; } tune = s; D.music.play(n, { second: i === 1, wish: wish }); mark('tunes', b); }); }); });
+  [['arp', 'Arpeggio (at racing speed)'], ['snare', 'Snare and pad (lap 2, or a rival is close)'], ['lead', 'Lead (top three; rests every third time round)'], ['final', 'Final lap']].forEach(function (l) { var a = document.createElement('label'); a.innerHTML = '<input type="checkbox"> '; a.appendChild(document.createTextNode(l[1])); a.firstChild.checked = wish[l[0]]; a.firstChild.onchange = function () { wish[l[0]] = this.checked; if (D) D.music.want(wish); }; $('layers').appendChild(a); });
+  $('home').onclick = function () { on(); D.music.finish(true); tune = ''; mark('tunes'); };
+  Object.keys(SOUND.ENGINE).forEach(function (n) { button('engines', PHYSICS.CARS[n].name, function (b) { on(); if (eng) eng.stop(D.ctx.currentTime); eng = null; if (engName === n) { engName = ''; mark('engines'); return; } engName = n; eng = D.engine(n); t0 = D.ctx.currentTime; mark('engines', b); }); });
+  ['road', 'wet', 'snow', 'ice', 'sand'].forEach(function (n) { button('tyres', { road: 'Slide on the road', wet: 'Slide in the rain', snow: 'Slide in snow', ice: 'Slide on ice', sand: 'Slide in sand' }[n], function (b) { on(); if (ty) ty.stop(); ty = null; if (tyName === n) { tyName = ''; mark('tyres'); return; } tyName = n; ty = D.tyres(0); mark('tyres', b); }); });
+  var LIST = [['countdown', 'Countdown'], ['go', 'Go'], ['tier', 'Blue spark', 1], ['tier', 'Orange spark', 2], ['tier', 'Violet spark', 3], ['boost', 'Boost', 2], ['pad', 'Boost pad'], ['nearMiss', 'Near miss', 1], ['pass', 'Place won'], ['lose', 'Place lost'], ['bump', 'Light bump', 60], ['bump', 'Hard bump', 320], ['scrape', 'Light scrape', 70], ['scrape', 'Hard wall hit', 340], ['jump', 'Jump'], ['land', 'Landing'], ['splash', 'Splash'], ['ice', 'Ice'], ['lap', 'Lap'], ['finalLap', 'Final lap'], ['slowmo', 'Photo finish'], ['finish', 'Finish line'], ['cheer', 'Crowd cheers'], ['medal', 'Bronze', 1], ['medal', 'Silver', 2], ['medal', 'Gold', 3], ['medal', 'Ace', 4], ['star', 'Star'], ['unlock', 'Unlock'], ['move', 'Menu move'], ['select', 'Menu select'], ['gull', 'Gull'], ['dog', 'Far dog'], ['creak', 'Ice creaks'], ['rattle', 'Rattlesnake']];
+  LIST.forEach(function (e) { button('fx', e[1], function () { on().fx(e[0], e[2]); }); });
+  TRACKS.list.forEach(function (d) { button('air', d.name, function (b) { on(); if (air) air.stop(); air = null; if (airName === d.id) { airName = ''; mark('air'); return; } airName = d.id; air = D.air(d.world, d.light); mark('air', b); }); });
+  button('air', 'Crowd', function (b) { on(); if (air) air.stop(); air = null; if (airName === 'crowd') { airName = ''; mark('air'); return; } airName = 'crowd'; air = D.air('none', ''); mark('air', b); });
+  function step() {
+    var t = D.ctx.currentTime; if (eng) { var u = (t - t0) % 12, r = $('run').checked ? (u < 7 ? 1.25 * (1 - Math.exp(-u / 2.4)) : 1.18 * Math.exp(-(u - 7) / 2)) : $('rev').value / 100; if ($('run').checked) $('rev').value = r * 100; eng.set(t, r, $('run').checked ? (u < 7 ? 1 : 0) : 1, 0.44, 0, 1, false); }
+    if (ty) ty.set(t, 0.25 + 0.3 * Math.sin(t * 1.4), 480, tyName); if (air) air.set(t, airName === 'crowd' ? 1 : 0, airName === 'crowd' ? Math.max(0, Math.sin(t * 0.8)) : 0, /city/.test(airName) ? { near: Math.max(0, Math.sin(t * 0.5)) } : null);
+    var s = D.music.state(); $('now').textContent = s ? 'Bar ' + (Math.floor(s.i / 16) % 8 + 1) + ' of 8, time round ' + (Math.floor(s.i / 128) + 1) + ', playing: ' + Object.keys(s.on).filter(function (k) { return s.on[k]; }).join(', ') : 'Layers change on the next bar line.';
+  }
+
+  // ------------------------------------------------------------ the checks
+  function offline(sec, build) { var c = new OfflineAudioContext(2, 44100 * sec, 44100), d = SOUND.desk(c); build(d, c); return c.startRendering().then(function (b) { var peak = 0, sum = 0, n = b.length; for (var ch = 0; ch < 2; ch++) { var x = b.getChannelData(ch); for (var i = 0; i < n; i++) { var v = Math.abs(x[i]); if (v > peak) peak = v; sum += v * v; } } return { peak: peak, rms: Math.sqrt(sum / n / 2), buffer: b, desk: d }; }); }
+  async function check(say) {
+    var bad = 0, line = function (ok, s) { if (!ok) bad++; say((ok ? 'ok    ' : 'FAIL  ') + s); }, all = { bass: true, arp: true, snare: true, lead: true, final: true }, r;
+    for (var n in SCORE) for (var second = 0; second < (n === 'garage' ? 1 : 2); second++) {
+      var len = 8 * 240 / SCORE[n].bpm; r = await offline(Math.ceil(len * 2 + 2), function (d) { d.music.play(n, { second: !!second, at: 0.05, wish: all }); d.music.pump(len * 2); }); var name = n + (second ? ' (second track)' : ''); line(r.peak < 0.95, name + ': peak ' + r.peak.toFixed(2) + ', loudness ' + r.rms.toFixed(3));
+      for (var l in all) { if (n === 'garage' && l === 'final') continue; var w = { bass: false }; w[l] = true; r = await offline(Math.ceil(len * 1.1), function (d) { d.music.play(n, { second: !!second, at: 0.05, wish: w }); d.music.pump(len); }); line(r.rms > 0.002, name + ', ' + l + ' alone: loudness ' + r.rms.toFixed(4)); }
+      r = await offline(9, function (d) { d.music.play(n, { second: !!second, at: 0.05, wish: all }); d.music.pump(4); d.music.finish(true); }); line(r.peak < 0.95, name + ', ending: peak ' + r.peak.toFixed(2));
+    }
+    // layers asked for at odd moments must wait for the bar line
+    var c = new OfflineAudioContext(1, 44100, 44100), m = SOUND.desk(c).music, wrong = 0, seen = 0, asks = 0; for (n in SCORE) { m.log.length = 0; m.play(n, { at: 0 }); for (var t = 0; t < 40; t += 0.12) { if (Math.random() < 0.3) { asks++; m.want({ arp: Math.random() < 0.5, snare: Math.random() < 0.5, lead: Math.random() < 0.5, final: n !== 'garage' && Math.random() < 0.3 }); } m.pump(t); } m.log.forEach(function (e) { seen++; if (e.step !== 0) wrong++; }); } line(!wrong && seen > 20, 'layers: asked ' + asks + ' times at any moment, changed ' + seen + ' times, ' + wrong + ' off the bar line');
+    // ten seconds of a real race with everything on
+    for (var i = 0; i < TRACKS.list.length; i++) { r = await raceMix(TRACKS.list[i].id, 10); line(r.peak < 0.95 && r.rms > 0.01, 'race on ' + TRACKS.list[i].name + ': peak ' + r.peak.toFixed(2) + ', loudness ' + r.rms.toFixed(3)); }
+    for (i = 0; i < LIST.length; i++) { r = await offline(3, function (d) { d.fx(LIST[i][0], LIST[i][2], 0, 0.05); }); line(r.peak > 0.005 && r.peak < 0.95, LIST[i][1] + ': peak ' + r.peak.toFixed(2)); }
+    for (n in SOUND.ENGINE) { r = await offline(8, function (d) { var e = d.engine(n); for (var t = 0; t < 7.5; t += 0.02) e.set(t, 1.2 * t / 7.5, 1, 0.44, 0, 1, false); }); line(r.rms > 0.005 && r.peak < 0.95, 'engine ' + PHYSICS.CARS[n].name + ': loudness ' + r.rms.toFixed(3) + ', peak ' + r.peak.toFixed(2)); }
+    say(bad ? bad + ' PROBLEMS' : 'ALL CHECKS PASS'); return bad;
+  }
+  // only: 'all', or one of 'music', 'cars', 'fx' to hear a part of the mix
+  function raceMix(id, sec) { return offline(sec, raceBuild(id, sec, 'all')); }
+  function raceBuild(id, sec, only) { return function (d) {
+    if (only !== 'all') { if (only !== 'music') d.bus.music.disconnect(); if (only !== 'cars') d.bus.engines.disconnect(); if (only !== 'fx') { d.bus.effects.disconnect(); d.bus.ambience.disconnect(); } }
+    var T = TRACKS.get(id), cars = [], t = 0; DRIVER.RIVALS.concat([{ car: 'comet', style: {}, you: true }]).forEach(function (r, i) { var c = PHYSICS.spawn(T, PHYSICS.CARS[r.car], -(60 + (i >> 1) * 110 + (i % 2) * 55) / T.len, i % 2 ? 0.42 : -0.42); c.id = i; c.shape = r.car; c.brain = DRIVER.brain(Object.assign(r.you ? {} : DRIVER.styleFor(r, 'fierce'), { seed: i * 3.7 + 1 })); c.player = !!r.you; cars.push(c); });
+    var me = cars[5]; d.scene({ T: T, cars: cars, players: [me] }, 0); d.music.play(T.world, { second: /-2$/.test(id), at: 0.05, wish: { arp: true, snare: true, lead: true, final: true } }); d.music.pump(sec); d.fx('go', 0, 0, 0.02);
+    for (var k = 0; k < sec / PHYSICS.DT; k++) { cars.forEach(function (c) { c.inp = DRIVER.think(c.brain, c, T, t, cars); PHYSICS.step(c, c.inp, T, t); }); PHYSICS.interact(cars, T); me.events.forEach(function (e) { d.event(me, e, 0, t + 0.01); }); if (k % 2 === 0) d.frame(t, { crowd: Math.max(0, 1 - t / 3), joy: 1, train: { near: 0.6 } }); t += PHYSICS.DT; } }; }
+  $('check').onclick = async function () { var log = []; await check(function (s) { log.push(s); $('out').textContent = log.join('\n'); }); };
+  window.LISTEN = { check: check, offline: offline, raceMix: raceMix, raceBuild: raceBuild };
+})();
+</script></body></html>
