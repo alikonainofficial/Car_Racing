@@ -16,6 +16,7 @@
   function init() {
     layer = el('div', 'cr-layer'); layer.hidden = true;
     document.querySelector('.arcade-frame').appendChild(layer);
+    cloth = el('div', 'cr-wipe'); put(cloth, 'i'); document.querySelector('.arcade-frame').appendChild(cloth);
     live = el('div', 'cr-live'); live.setAttribute('aria-live', 'polite'); document.body.appendChild(live);
     window.addEventListener('keydown', key, true); // capture phase: runs before the shell's own listener
   }
@@ -35,6 +36,7 @@
 
   function key(e) {
     if (!now || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (busy) { if (e.code !== 'Tab') { e.stopPropagation(); e.preventDefault(); } return; }
     var k = e.code, it = items[at];
     if (k === 'Tab') { setTimeout(function () { items.forEach(function (q, i) { if (q.el === document.activeElement && i !== at) focus(i); }); }, 0); return; }
     e.stopPropagation();
@@ -74,6 +76,13 @@
       var first = 0; if (o.kicker) put(box, 'div', 'cr-kicker', o.kicker); put(box, 'h1', 'cr-title', o.title); (o.lines || []).forEach(function (l) { put(box, 'div', 'cr-line', l); });
       (o.rows || []).forEach(function (r) { var it = r.step || r.level ? row(box, r) : button(box, r.label, r.go, r.main ? 'main' : ''); if (o.at ? r.key === o.at : r.main) first = it; }); return first;
     });
+  }
+  // A 300 ms wipe with a checkered edge. change() runs while everything is covered, and the wipe waits for it, so slow work hides here.
+  var busy = false, cloth = null;
+  function wipe(change) {
+    if (busy) return; if (root.EFFECTS && EFFECTS.calm()) { change(); return; }
+    busy = true; cloth.className = 'cr-wipe in'; // in: 150 ms
+    setTimeout(function () { try { change(); } finally { requestAnimationFrame(function () { setTimeout(function () { busy = false; cloth.className = 'cr-wipe out'; setTimeout(function () { if (!busy) cloth.className = 'cr-wipe'; }, 170); }, 0); }); } }, 160);
   }
   function close() { now = null; items = []; frames++; if (layer) { layer.hidden = true; layer.textContent = ''; } }
 
@@ -206,5 +215,5 @@
   // A gamepad moves through a screen by pressing the matching keys.
   function nav(code) { key({ code: code, preventDefault: function () {}, stopPropagation: function () {} }); }
 
-  root.UI = { hold: hold, touch: touch, announce: announce, nav: nav, init: init, menu: menu, title: title, tracks: tracks, cups: cups, garage: garage, result: result, close: close, open: function () { return !!now; } };
+  root.UI = { hold: hold, touch: touch, announce: announce, nav: nav, init: init, menu: menu, title: title, tracks: tracks, cups: cups, garage: garage, result: result, wipe: wipe, close: close, open: function () { return !!now; } };
 })(window);

@@ -112,6 +112,14 @@ html.arcade-html body.arcade-body { background: var(--page); color: #f4efe6; fon
   .arcade-body .arcade-frame .cr-layer .cr-turn { max-width: 270px; margin: 0 auto; } .cr-stage p { min-height: 0; } .cr-side { order: 2; }
 }
 
+/* The wipe between screens: a dark cloth with checkered edges */
+.cr-wipe { position: absolute; inset: 8px; z-index: 8; border-radius: 8px; overflow: hidden; pointer-events: none; visibility: hidden; }
+.cr-wipe i { position: absolute; inset: 0 -290px; transform: translateX(-100%) skewX(-10deg); background: repeating-conic-gradient(#fbf7ee 0 25%, #1b1b26 0 50%) 0 0 / 80px 80px; }
+.cr-wipe i::after { content: ""; position: absolute; inset: 0 120px; background: #1b1b26; }
+.cr-wipe.in, .cr-wipe.out { visibility: visible; pointer-events: auto; }
+.cr-wipe.in i { transform: translateX(0) skewX(-10deg); transition: transform .15s linear; }
+.cr-wipe.out i { transform: translateX(100%) skewX(-10deg); transition: transform .15s linear; }
+
 /* Thumb controls: under the picture on an upright phone, over its lower corners on a phone held sideways */
 .cr-live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .arcade-body .arcade-touch { position: relative; align-items: stretch; height: 232px; padding: 6px 4px 0; transition: opacity .15s; }
@@ -133,14 +141,14 @@ html.arcade-html body.arcade-body { background: var(--page); color: #f4efe6; fon
   html.arcade-html body.arcade-body { justify-content: flex-start; }
   .arcade-body .arcade-title { display: none; }
   .arcade-body .arcade-top { justify-content: space-between; }
-  .cr-layer { position: fixed; inset: 46px 0 0; border-radius: 0; } /* a screen may use the whole phone */
+  .cr-layer, .cr-wipe { position: fixed; inset: 46px 0 0; border-radius: 0; } /* a screen may use the whole phone */
   .cr-titlescreen { background: linear-gradient(rgba(16, 11, 28, .2), rgba(16, 11, 28, .82) 62%); } .cr-titlescreen .cr-box { margin: auto; padding: 20px 0; }
 }
 @media (pointer: coarse) and (orientation: landscape) {
   .arcade-body .arcade-stage { width: min(100vw, 100dvh * var(--ar)); padding: 0; gap: 0; }
   .arcade-body .arcade-frame { padding: 0; border-radius: 0; box-shadow: none; }
   .arcade-body .arcade-frame canvas { border-radius: 0; }
-  .cr-layer { position: fixed; inset: 0; border-radius: 0; }
+  .cr-layer, .cr-wipe { position: fixed; inset: 0; border-radius: 0; }
   .arcade-body .arcade-top { position: fixed; z-index: 5; top: 6px; right: max(12px, env(safe-area-inset-right)); width: auto; gap: 18px; display: none; }
   .arcade-body.cr-home .arcade-top { display: flex; } /* the way out and the sound button: on the title only, where there is room */
   .arcade-body .arcade-title { display: none; }
