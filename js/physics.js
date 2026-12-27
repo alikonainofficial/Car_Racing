@@ -39,6 +39,9 @@
   var RUNOFF = { coast: 'sand', city: 'curb', snow: 'snow', desert: 'sand' };
   var TIDE = 8; // seconds from one wave to the next; the strip is under water for the first 3.5
 
+  var LAUNCH = { window: 0.35, burst: 0.6 };             // a well-timed start
+  var RESCUE = { stuck: 1.2, wrong: 2, safe: 1 };        // seconds before a lost car is put back, and that it is protected for
+
   function between(u, a, b) { return a <= b ? u >= a && u <= b : u >= a || u <= b; }
 
   function surfaceAt(T, i, d, t) {
@@ -57,7 +60,7 @@
     var p = root.TRACKS.at(T, u, side), L = root.TRACKS.locate(T, p.x, p.y, null);
     return { spec: spec, x: p.x, y: p.y, a: p.a, vx: 0, vy: 0, z: 0, vz: 0, f: 0, l: 0, slip: 0,
       i: L.i, d: L.d, s: L.s, dist: L.s > T.len / 2 ? L.s - T.len : L.s, best: 0, lap: 0,
-      drift: 0, charge: 0, burst: 0, tank: 0, boosting: false, draft: 0, near: {}, surface: 'road', stuck: 0, wall: 0, events: [] };
+      drift: 0, charge: 0, burst: 0, tank: 0, boosting: false, draft: 0, near: {}, surface: 'road', stuck: 0, wrong: 0, safe: 0, wall: 0, events: [] };
   }
 
   function tierOf(charge) { return charge >= TIERS[2] ? 3 : charge >= TIERS[1] ? 2 : charge >= TIERS[0] ? 1 : 0; }
@@ -149,7 +152,20 @@
       for (k = 0; k < ramps.length; k++) if (crossed(ramps[k][0]) && c.d >= ramps[k][1] * T.half && c.d <= ramps[k][2] * T.half && f > 200) { c.vz = 90 + f * 0.42; c.z = 0.01; ev.push({ type: 'jump' }); }
     }
     c.stuck = input.gas && Math.abs(c.f) < 40 ? c.stuck + dt : 0;
+    c.wrong = c.vx * T.tx[c.i] + c.vy * T.ty[c.i] < -40 && Math.cos(c.a) * T.tx[c.i] + Math.sin(c.a) * T.ty[c.i] < 0 ? c.wrong + dt : 0; // facing and moving backwards
+    if (c.safe > 0) c.safe -= dt;
     return ev;
+  }
+
+  // early: how long before GO the throttle was pressed, in seconds. Only a press in the last moment pays.
+  function launch(c, early) { if (!(early >= 0 && early <= LAUNCH.window)) return false; c.burst = LAUNCH.burst; return true; }
+
+  // A car that has been against a wall, or going the wrong way, for too long is put back on the road where it is: standing,
+  // facing forward, and untouchable for a second.
+  function lost(c) { return c.stuck >= RESCUE.stuck || c.wrong >= RESCUE.wrong; }
+  function rescue(c, T) {
+    c.x = T.x[c.i]; c.y = T.y[c.i]; c.a = Math.atan2(T.ty[c.i], T.tx[c.i]); c.dist += c.i * T.ds - c.s; c.s = c.i * T.ds; c.d = 0;
+    c.vx = c.vy = c.f = c.l = c.slip = c.z = c.vz = c.drift = c.charge = c.burst = c.stuck = c.wrong = 0; c.boosting = false; c.safe = RESCUE.safe;
   }
 
   // Contacts, slipstream and near misses between cars. Call once per step after every car has moved.
@@ -158,7 +174,7 @@
     for (i = 0; i < cars.length; i++) cars[i].pull = 0;
     for (i = 0; i < cars.length; i++) for (j = i + 1; j < cars.length; j++) {
       var A = cars[i], B = cars[j], dx = B.x - A.x, dy = B.y - A.y, dd = dx * dx + dy * dy;
-      if (dd > 90000 || A.ghost || B.ghost || Math.abs(A.z - B.z) > 26) continue;
+      if (dd > 90000 || A.ghost || B.ghost || A.safe > 0 || B.safe > 0 || Math.abs(A.z - B.z) > 26) continue;
       var touched = false;
       if (dd < 5600) for (p = -1; p <= 1; p += 2) for (q = -1; q <= 1; q += 2) {
         var ax = A.x + Math.cos(A.a) * NOSE * p, ay = A.y + Math.sin(A.a) * NOSE * p, bx = B.x + Math.cos(B.a) * NOSE * q, by = B.y + Math.sin(B.a) * NOSE * q;
@@ -186,5 +202,5 @@
   }
 
   root.PHYSICS = { DT: DT, R: R, NOSE: NOSE, TIERS: TIERS, BURST: BURST, RISK: RISK, TANK_MIN: TANK_MIN, FALL: FALL, TIDE: TIDE, CARS: CARS, SURFACE: SURFACE, RUNOFF: RUNOFF,
-    surfaceAt: surfaceAt, spawn: spawn, step: step, interact: interact, tierOf: tierOf };
+    surfaceAt: surfaceAt, spawn: spawn, step: step, interact: interact, launch: launch, lost: lost, rescue: rescue, LAUNCH: LAUNCH, RESCUE: RESCUE, tierOf: tierOf };
 })(typeof window !== 'undefined' ? window : globalThis);
