@@ -20,7 +20,7 @@ html.arcade-html body.arcade-body { background: var(--page); color: #f4efe6; fon
 .cr-box { width: min(560px, 100% - 32px); padding: 18px 0; margin: auto; text-align: center; }
 .cr-kicker { font-size: 16px; color: #d9cfe6; }
 .cr-title { margin: 0 0 14px; font-size: clamp(30px, 6vw, 56px); line-height: 1.05; font-weight: 700; color: #ffd58a; text-shadow: 0 4px 0 #120c1e; }
-.cr-line { margin: 6px 0; font-size: 18px; color: #f4efe6; }
+.cr-line { margin: 5px 0; font-size: 16px; color: #f4efe6; }
 .cr-row, .cr-go { display: flex; align-items: center; width: 100%; min-height: 46px; margin: 6px 0; padding: 6px 14px; box-sizing: border-box; font: 700 18px var(--pix); color: #f4efe6; background: rgba(38, 32, 58, .92); border: 2px solid #57506f; border-radius: 10px; cursor: pointer; }
 .cr-row .k { flex: 1; text-align: left; color: #c9bfdb; }
 .cr-row .v { min-width: 190px; }

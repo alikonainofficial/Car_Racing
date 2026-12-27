@@ -7,7 +7,7 @@
   var DT = PHYSICS.DT, store = Arcade.store, input = Arcade.input;
   var FONT = '"Pixelify Sans", "Silkscreen", "Courier New", monospace';
   var PAGE = { coast: '#0d2530', city: '#12101f', snow: '#1a2740', desert: '#2b1416' };
-  var LEVEL = { gentle: 'Gentle', normal: 'Normal', fierce: 'Fierce' }, MODE = { race: 'Race', trial: 'Time trial' };
+  var LEVEL = { gentle: 'Gentle', normal: 'Normal', fierce: 'Fierce' }, MODE = { race: 'Race', trial: 'Time trial', two: 'Two players' };
 
   var coarse = Arcade.touch.isCoarse(), portrait = coarse && innerHeight > innerWidth;
   var W = portrait ? 720 : 1280, H = portrait ? 960 : 720;
@@ -16,7 +16,8 @@
   UI.init();
   document.documentElement.style.setProperty('--ar', W / H);
 
-  var pick = { track: 'coast-1', mode: 'race', level: 'gentle', car: 'comet', paint: 'crimson', ghost: 'best' };
+  var pick = { track: 'coast-1', mode: 'race', level: 'gentle', car: 'comet', paint: 'crimson', ghost: 'best', car2: 'comet', field: 'yes' };
+  var match = null; // two players: { wins: [0, 0], race: 1 }
   var losses = {}; // in a row, for each track
   var G = null, auto = false, hudK = 1, detail = 2, fixed = false, clock = 0;
 
@@ -61,7 +62,7 @@
   function on(sets, what) { return sets.some(function (s) { return s[what].some(input.isDown); }); }
   // One player may use either key set. Steering is smoothed so that a tap is a nudge and a hold is full lock.
   function read(p) {
-    var sets = p.who == null ? KEYS : [KEYS[p.who]], g = padInput(p.who == null ? pads : pads.slice(p.who, p.who + 1)), h = p.who ? {} : UI.hold;
+    var sets = p.who == null ? KEYS : [KEYS[p.who]], g = padInput(p.who == null ? pads : pads.length === 1 ? (p.who ? pads : []) : pads.slice(p.who, p.who + 1)), h = p.who ? {} : UI.hold;
     var want = (on(sets, 'right') || h.right ? 1 : 0) - (on(sets, 'left') || h.left ? 1 : 0) + g.steer;
     p.st += (Math.max(-1, Math.min(1, want)) - p.st) * Math.min(1, DT * 14);
     var brake = on(sets, 'brake') || g.brake || !!h.brake;
@@ -87,8 +88,9 @@
     if (pick.mode === 'trial') { addPlayer('You', pick.car, ART.PAINT[pick.paint], -0.004, 0); haunt(T); }
     else {
       var slot = function (i) { return [-(60 + (i >> 1) * 110 + (i % 2) * 55) / T.len, i % 2 ? 0.42 : -0.42]; };
-      DRIVER.RIVALS.forEach(function (r, i) { var s = slot(i), c = addCar(r.name, r.car, r.paint, s[0], s[1]), st = DRIVER.styleFor(r, pick.level); st.seed = i * 3.7 + 1; c.brain = DRIVER.brain(st); });
-      var s = slot(5); addPlayer('You', pick.car, ART.PAINT[pick.paint], s[0], s[1]);
+      var two = pick.mode === 'two', n = two ? (pick.field === 'yes' ? 4 : 0) : 5;
+      DRIVER.RIVALS.slice(0, n).forEach(function (r, i) { var s = slot(i), c = addCar(r.name, r.car, r.paint, s[0], s[1]), st = DRIVER.styleFor(r, pick.level); st.seed = i * 3.7 + 1; c.brain = DRIVER.brain(st); });
+      var s = slot(n), q = slot(n + 1); if (two) { addPlayer('Player 1', pick.car, ART.PAINT.crimson, s[0], s[1], 0); addPlayer('Player 2', pick.car2, ART.PAINT.cobalt, q[0], q[1], 1); } else addPlayer('You', pick.car, ART.PAINT[pick.paint], s[0], s[1]);
     }
     document.documentElement.style.setProperty('--page', PAGE[T.world]);
     SCENE.warm(T, view(0), wait > 1 || !T.scene ? 1e9 : 0); UI.close(); document.body.classList.remove('cr-menu');
@@ -101,6 +103,7 @@
     else G.ghost = GHOST.medal(T, next);
   }
   function start() { input.down = {}; for (var k in UI.hold) UI.hold[k] = false; begin(3); Arcade.pause(false); }
+  function fresh() { match = { wins: [0, 0], race: 1 }; start(); }
   function restart() { if (G && G.state !== 'menu') begin(pick.mode === 'trial' ? 1 : 3); } // keys that are held stay held
 
   // Before GO: remember when each player last pressed the throttle. Touch drives by itself, so there the boost button counts.
@@ -166,7 +169,7 @@
     if (c.lap >= G.laps) {
       c.done = G.t + DT; G.order.push(c);
       if (G.mode !== 'trial') c.ghost = true; // it drives on, but blocks nobody
-      if (c.player) { G.fresh = G.mode === 'trial'; say(c, G.mode === 'trial' ? c.done.toFixed(2) + ' s' : 'Finished ' + nth(G.order.length)); G.endAt = G.clock + 1.6; }
+      if (c.player) { G.fresh = G.mode === 'trial'; say(c, G.mode === 'trial' ? c.done.toFixed(2) + ' s' : 'Finished ' + nth(G.order.length)); if (G.players.every(function (p) { return p.done; })) G.endAt = G.clock + 1.6; else G.endAt = G.clock + 14; } // the other player gets a little longer
     } else if (c.player) { if (c.lap === G.laps - 1) { G.banner = { c: c, at: G.clock }; c.stats.last = place(c) === G.cars.length; } else say(c, 'Lap ' + (c.lap + 1)); }
   }
 
@@ -212,11 +215,11 @@
 
   // Look about 0.4 s of travel ahead and pull back with speed. Only the lead is eased, so the car itself never swims.
   function follow(c, m, dt) {
-    var b = blend(c), sp = Math.hypot(c.vx, c.vy), k = Math.min(1, 620 / Math.max(1, sp)) * 0.40, e = 1 - Math.exp(-dt * 2.6);
-    if (G.count > 0) { m.lx = Math.cos(c.a) * 120; m.ly = Math.sin(c.a) * 120; } // on the grid: show the lamps at the line
+    var b = blend(c), sp = Math.hypot(c.vx, c.vy), two = G.players.length > 1, k = Math.min(1, 620 / Math.max(1, sp)) * (two ? 0.28 : 0.40), e = 1 - Math.exp(-dt * 2.6);
+    if (G.count > 0) { m.lx = Math.cos(c.a) * 120; m.ly = Math.sin(c.a) * 120; if (two && !EFFECTS.calm()) m.zoom = 0.8; } // on the grid: show the lamps at the line
     else { m.lx += (c.vx * k - m.lx) * e; m.ly += (c.vy * k * 0.8 - m.ly) * e; }
-    var want = 1 - Math.min(1, sp / 640) * 0.20 - (c.boosting ? 0.03 : 0) - (m.kick || 0) * 0.07, quick = m.kick > 0.2 ? 5 : 1.6;
-    if (EFFECTS.calm()) m.zoom = 0.9; else m.zoom += (want - m.zoom) * (1 - Math.exp(-dt * quick));
+    var want = two ? 0.80 - Math.min(1, sp / 640) * 0.16 - (c.boosting ? 0.02 : 0) - (m.kick || 0) * 0.04 : 1 - Math.min(1, sp / 640) * 0.20 - (c.boosting ? 0.03 : 0) - (m.kick || 0) * 0.07, quick = m.kick > 0.2 ? 5 : 1.6;
+    if (EFFECTS.calm()) m.zoom = two ? 0.7 : 0.9; else m.zoom += (want - m.zoom) * (1 - Math.exp(-dt * quick));
     m.kick = Math.max(0, (m.kick || 0) - dt / 0.4); m.shake = Math.max(0, (m.shake || 0) - dt * 16);
     m.x = b.x + m.lx; m.y = b.y + m.ly;
     // what the HUD shows runs a little behind the truth, so that a change can be seen
@@ -247,8 +250,9 @@
       if (G.cams[i].shake > 0 && !Arcade.isPaused()) { var q = G.cams[i].shake / cam.zoom; cam.x += Math.sin(G.clock * 91) * q; cam.y += Math.cos(G.clock * 77) * q; }
       SCENE.clampCam(G.T, cam, v); G.fx.race = G.t; G.fx.count = G.count; G.fx.go = G.clock - G.go; SCENE.draw(c, v, cam, G.T, cars, clock, G.fx, detail);
       if (G.state === 'race') EFFECTS.lines(c, v, p, p.shown.rush, clock);
-      if (G.state !== 'menu') hud(c, v, p);
+      if (G.state !== 'menu') hud(c, v, p, i);
     });
+    if (n > 1) { c.fillStyle = '#12101c'; c.fillRect(W / 2 - 3, 0, 6, H); }
     if (G.state !== 'menu') map(c);
     pace(performance.now() - t0);
   }
@@ -258,7 +262,7 @@
     c.font = '700 ' + size + 'px ' + FONT; c.textAlign = align || 'left'; c.textBaseline = 'alphabetic'; c.lineWidth = size / 5; c.lineJoin = 'round';
     c.strokeStyle = 'rgba(18,12,30,.85)'; c.strokeText(s, x, y); c.fillStyle = col; c.fillText(s, x, y);
   }
-  function hud(c, v, p) {
+  function hud(c, v, p, seat) {
     var k = hudK, x = v.x + 24, r = v.x + v.w - 24;
     if (G.mode !== 'trial') {
       // the number turns over like a sign when the place changes
@@ -273,7 +277,7 @@
       var goal = GHOST.MEDALS[G.next]; if (G.ghost.name !== goal.name && !(G.best && GHOST.medalFor(G.T, G.best.time) === 4)) text(c, goal.name + ' ' + G.T.def.medals[G.next].toFixed(2), r, 22 + 78 * k, 20 * k, goal.paint, 'right');
       if (G.gap && G.clock - G.gap.at < 1.8) text(c, signed(G.gap.d), x, 22 + 34 * k, 40 * k, G.gap.d <= 0 ? '#8affc8' : '#ff8f7a');
     }
-    var bw = 268 * Math.min(k, 1.25), bx = v.x + v.w / 2 - bw / 2 - (portrait ? 60 : 0), by = H - 44;
+    var bw = 268 * Math.min(k, 1.25), two = G.players.length > 1, bx = two ? (seat ? v.x + v.w - bw - 22 : v.x + 22) : v.x + v.w / 2 - bw / 2 - (portrait ? 60 : 0), by = H - 44;
     c.fillStyle = 'rgba(18,12,30,.7)'; c.beginPath(); c.roundRect(bx, by, bw, 22, 11); c.fill();
     c.fillStyle = p.boosting ? '#fff' : p.tank >= PHYSICS.TANK_MIN ? '#5fd6ff' : '#4a6a8a'; c.beginPath(); c.roundRect(bx + 4, by + 4, Math.max(14, (bw - 8) * p.tank), 14, 7); c.fill();
     var fresh = 1 - (G.clock - p.shown.gain) / 0.7; // the part just won shines, and the whole bar jumps
@@ -297,6 +301,7 @@
   function map(c) {
     var T = G.T, b = T.box, k = Math.min(170 / (b[2] - b[0]), 120 / (b[3] - b[1])), ox = W - 24 - (b[2] - b[0]) * k, oy = H - 24 - (b[3] - b[1]) * k;
     if (coarse && !portrait) { ox = 24; oy = 170; } // the thumbs are at the bottom
+    if (G.players.length > 1) ox = W / 2 - (b[2] - b[0]) * k / 2; // one map for both, on the divider
     if (!T.map) { T.map = new Path2D(); for (var i = 0; i < T.n; i += 4) T.map.lineTo(T.x[i], T.y[i]); T.map.closePath(); }
     c.save(); c.translate(ox, oy); c.scale(k, k); c.translate(-b[0], -b[1]); c.lineJoin = 'round';
     c.strokeStyle = 'rgba(18,12,30,.75)'; c.lineWidth = 11 / k; c.stroke(T.map); c.strokeStyle = '#f4efe6'; c.lineWidth = 5 / k; c.stroke(T.map);
@@ -307,21 +312,33 @@
 
   // ------------------------------------------------------------------ menus
   function cycle(list, key) { return function (d) { pick[key] = list[(list.indexOf(pick[key]) + d + list.length) % list.length]; }; }
-  function showMenu() {
+  function showMenu(at) {
     if (G && wrongShape()) { reload(); return; }
     if (!G) begin(0);
     G.state = 'menu'; document.body.classList.add('cr-menu');
-    var ids = TRACKS.list.map(function (d) { return d.id; });
-    UI.menu({ title: 'Car Racing', rows: [
-      { label: 'Go', main: true, go: start },
+    var ids = TRACKS.list.map(function (d) { return d.id; }), modes = Object.keys(MODE).filter(function (m) { return m !== 'two' || !coarse || pads.length; }), again = function (key, list) { var f = cycle(list, key); return function (d) { f(d); showMenu(key); }; };
+    var two = pick.mode === 'two', race = pick.mode !== 'trial';
+    UI.menu({ title: 'Car Racing', at: at, lines: two ? ['Player 1: W A S D, Space to drift, E to boost', 'Player 2: arrow keys, / to drift, . to boost', 'Gamepads work too'] : [], rows: [
+      { label: 'Go', main: true, go: function () { if (pick.mode === 'two') fresh(); else start(); } },
       { label: 'Track', value: function () { return TRACKS.get(pick.track).name; }, step: cycle(ids, 'track') },
-      { label: 'Mode', value: function () { return MODE[pick.mode]; }, step: cycle(Object.keys(MODE), 'mode') },
-      { label: 'Rivals', value: function () { return LEVEL[pick.level]; }, step: cycle(Object.keys(LEVEL), 'level') },
-      { label: 'Ghost', value: function () { return pick.ghost === 'best' ? 'My best lap' : 'Next medal'; }, step: cycle(['best', 'medal'], 'ghost') },
-      { label: 'Car', value: function () { return PHYSICS.CARS[pick.car].name; }, step: cycle(Object.keys(PHYSICS.CARS), 'car') }
-    ] });
+      { label: 'Mode', key: 'mode', value: function () { return MODE[pick.mode]; }, step: again('mode', modes) },
+      two && { label: 'Four rivals', value: function () { return pick.field === 'yes' ? 'With' : 'Without'; }, step: cycle(['yes', 'no'], 'field') },
+      race && { label: 'Rivals', value: function () { return LEVEL[pick.level]; }, step: cycle(Object.keys(LEVEL), 'level') },
+      !race && { label: 'Ghost', value: function () { return pick.ghost === 'best' ? 'My best lap' : 'Next medal'; }, step: cycle(['best', 'medal'], 'ghost') },
+      { label: two ? 'Player 1' : 'Car', value: function () { return PHYSICS.CARS[pick.car].name; }, step: cycle(Object.keys(PHYSICS.CARS), 'car') },
+      two && { label: 'Player 2', value: function () { return PHYSICS.CARS[pick.car2].name; }, step: cycle(Object.keys(PHYSICS.CARS), 'car2') }
+    ].filter(Boolean) });
+  }
+  // Best of three. The race goes to whichever of the two players was ahead.
+  function showMatch() {
+    if (!match) match = { wins: [0, 0], race: 1 };
+    var a = place(G.players[0]), b = place(G.players[1]), w = a < b ? 0 : 1; match.wins[w]++; var over = match.wins[w] === 2, n = match.race++, title = G.players[w].name + (over ? ' wins!' : ' takes race ' + n);
+    var next = function () { if (over) fresh(); else start(); }; document.body.classList.add('cr-menu'); UI.announce(title + ', ' + match.wins.join(' to '));
+    UI.menu({ kicker: G.T.name + ', best of three', title: title, lines: [match.wins.join(' : ')].concat(G.cars.length > 2 ? ['Player 1 came ' + nth(a) + ', Player 2 came ' + nth(b)] : []), keys: { KeyR: next }, backKey: 'KeyM', back: function () { showMenu(); },
+      rows: [{ label: over ? 'Play again' : 'Race ' + match.race, main: true, go: next }, { label: 'Menu', go: function () { showMenu(); } }] });
   }
   function showResult() {
+    if (G.mode === 'two') { showMatch(); return; }
     var p = G.players[0], title = G.mode === 'trial' ? p.done.toFixed(2) + ' s' : nth(place(p)) + ' of ' + G.cars.length, lines = [];
     if (G.mode === 'trial') {
       if (G.medal) title += '  ' + GHOST.MEDALS[G.medal - 1].icon;
@@ -332,9 +349,9 @@
       losses[G.T.id] = place(p) === 1 ? 0 : (losses[G.T.id] || 0) + 1; }
     var rows = [{ label: 'Again', main: true, go: start }];
     if (G.mode === 'race' && G.level !== 'gentle' && losses[G.T.id] >= 2) rows.push({ label: 'Race Gentle rivals', go: function () { pick.level = 'gentle'; start(); } });
-    rows.push({ label: 'Menu', go: showMenu });
+    rows.push({ label: 'Menu', go: function () { showMenu(); } });
     document.body.classList.add('cr-menu'); UI.announce(title);
-    UI.menu({ kicker: G.T.name, title: title, lines: lines, keys: { KeyR: start }, backKey: 'KeyM', back: showMenu,
+    UI.menu({ kicker: G.T.name, title: title, lines: lines, keys: { KeyR: start }, backKey: 'KeyM', back: function () { showMenu(); },
       rows: rows });
   }
   // The result names the gap, and the best thing you did
@@ -374,7 +391,7 @@
   // For tests: CarRacing.goto('snow-1', 'trial'), CarRacing.auto(true), CarRacing.run(10), CarRacing.show('photo'), CarRacing.debug()
   window.CarRacing = {
     debug: function () { return G; },
-    goto: function (track, mode, level, wait) { pick.track = track; if (mode) pick.mode = mode; if (level) pick.level = level; start(); G.count = wait || 0; G.go = -9; return G; },
+    goto: function (track, mode, level, wait, field) { if (field) { pick.field = field; match = null; } pick.track = track; if (mode) pick.mode = mode; if (level) pick.level = level; start(); G.count = wait || 0; G.go = -9; return G; },
     show: show,
     auto: function (v) { auto = !!v; },
     frame: function (c) { draw(c, 0); },

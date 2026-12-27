@@ -168,12 +168,12 @@
     var b = T.box, w = b[2] - b[0] + MARGIN * 2, h = b[3] - b[1] + MARGIN * 2, sc = 1, n, step, i, j, k, seen;
     for (;;) {
       step = (TILE - GUT * 2) / sc; S.cols = Math.ceil(w / step); S.rows = Math.ceil(h / step); seen = new Uint8Array(S.cols * S.rows); n = 0;
-      for (k = 0; k < T.n; k += 4) { var m = clampCam(T, { x: T.x[k], y: T.y[k], zoom: 0.77 }, { w: vw, h: vh }), hw = vw / 2 / 0.77 + 200, hh = vh / 2 / 0.77 + 160;
+      for (k = 0; k < T.n; k += 4) { var m = clampCam(T, { x: T.x[k], y: T.y[k], zoom: 1 }, { w: vw, h: vh }), hw = vw / 2 + 200, hh = vh / 2 + 160;
         var i0 = Math.max(0, Math.floor((m.x - hw - S.x) / step)), i1 = Math.min(S.cols - 1, Math.floor((m.x + hw - S.x) / step)), j0 = Math.max(0, Math.floor((m.y - hh - S.y) / step)), j1 = Math.min(S.rows - 1, Math.floor((m.y + hh - S.y) / step));
         for (j = j0; j <= j1; j++) for (i = i0; i <= i1; i++) if (!seen[j * S.cols + i]) { seen[j * S.cols + i] = 1; n++; } }
       if (n * TILE * TILE <= BUDGET || sc < 0.4) break; sc -= 0.02;
     }
-    S.scale = sc; S.step = step; S.seen = seen; S.tiles = []; S.marks = []; S.view = vw + 'x' + vh;
+    S.scale = sc; S.step = step; S.seen = seen; S.tiles = []; S.marks = [];
   }
 
   var shadeCv = null;
@@ -434,14 +434,15 @@
 
   var current = null;
   function prepare(T, view) {
-    var S = T.scene, vw = view ? view.w : 1280, vh = view ? view.h : 720;
+    // vw, vh: the most of the world a camera of this shape can ever see at once; split screen looks from higher up
+    var S = T.scene, far = view && view.w < 700 ? 0.58 : 0.70, vw = Math.round((view ? view.w : 1280) / far), vh = Math.round((view ? view.h : 720) / far);
     if (!S) {
       var g = A.canvas(256, 256), p = g.getContext('2d'), R = A.rng(5), i; for (i = 0; i < 1500; i++) { p.fillStyle = ROAD[T.world].grit[i % 2]; p.fillRect(R() * 256, R() * 256, 2, 2); }
       S = T.scene = plan(T); S.wall = barrier(T); S.grit = g; S.worn = new Path2D(); var L = root.DRIVER.line(T); for (i = 0; i < T.n; i += 2) S.worn.lineTo(L.x[i], L.y[i]); S.worn.closePath();
       if (S.look.night) S.lit = lightMap(T, S);
     }
     if (current !== T) { if (current && current.scene) drop(current.scene); current = T; }
-    if (S.view !== vw + 'x' + vh && !(S.vw >= vw && S.vh >= vh)) { drop(S); S.vw = vw; S.vh = vh; layout(T, S, vw, vh); }
+    if (!(S.vw >= vw && S.vh >= vh)) { drop(S); S.vw = Math.max(vw, S.vw || 0); S.vh = Math.max(vh, S.vh || 0); layout(T, S, S.vw, S.vh); }
     else if (!S.seen) layout(T, S, S.vw, S.vh);
     return S;
   }

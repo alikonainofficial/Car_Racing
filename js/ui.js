@@ -55,7 +55,7 @@
       box.appendChild(b); items.push(it);
     });
     layer.hidden = false;
-    var first = 0; (o.rows || []).forEach(function (r, i) { if (r.main) first = i; }); if (items.length) focus(first);
+    var first = 0; (o.rows || []).forEach(function (r, i) { if (o.at ? r.key === o.at : r.main) first = i; }); if (items.length) focus(first);
   }
 
   function close() { now = null; items = []; if (layer) { layer.hidden = true; layer.textContent = ''; } }
