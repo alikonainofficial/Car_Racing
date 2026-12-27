@@ -222,6 +222,7 @@
   }
   function stamp(c, p, x, y, k) { var w = p.w * k, h = p.h * k; c.drawImage(p.cv, x - w / 2, y - h / 2, w, h); }
   function glow(col) { return pic('glow' + col, 64, 64, function (c) { var g = c.createRadialGradient(0, 0, 0, 0, 0, 32); g.addColorStop(0, 'rgba(' + col + ',1)'); g.addColorStop(0.35, 'rgba(' + col + ',.52)'); g.addColorStop(0.7, 'rgba(' + col + ',.14)'); g.addColorStop(1, 'rgba(' + col + ',0)'); c.fillStyle = g; c.fillRect(-32, -32, 64, 64); }); }
+  function flame() { return pic('flame', 88, 26, function (c) { [['rgba(40,120,255,.55)', 44, 12], ['rgba(80,220,255,.8)', 34, 8.5], ['rgba(255,255,255,.95)', 21, 4.6]].forEach(function (f) { c.fillStyle = f[0]; c.beginPath(); c.moveTo(42 - f[1] * 2, 0); c.quadraticCurveTo(42 - f[1] * 0.9, -f[2], 40, -f[2] * 0.8); c.quadraticCurveTo(46, 0, 40, f[2] * 0.8); c.quadraticCurveTo(42 - f[1] * 0.9, f[2], 42 - f[1] * 2, 0); c.fill(); }); }); }
   function shine(c, col, x, y, r, a) { c.globalAlpha = a; stamp(c, glow(col), x, y, r / 32); }
 
   // ------------------------------------------------------------------ tall things
@@ -506,8 +507,13 @@
 
     // cars
     cars.slice().sort(function (a, b) { return a.z - b.z; }).forEach(function (k) { if (!near(k.x, k.y, 120)) return;
-      if ((k.tier || k.boosting) && !k.ghost) { var hx = Math.cos(k.a), hy = Math.sin(k.a), col = k.boosting ? '90,205,255' : ['', '70,190,255', '255,160,50', '190,90,255'][k.tier]; c.globalCompositeOperation = 'lighter'; [-12, 12].forEach(function (s) { var L = (k.boosting ? 52 : 40), p = P(k.x - hx * L - hy * s, k.y - hy * L + hx * s, k.z + 5); shine(c, col, p[0], p[1], (k.boosting ? 32 + 8 * Math.sin(t * 60) : 22) * p[2], 1); if (k.boosting) shine(c, '255,255,255', p[0] + hx * 8, p[1] + hy * 8, 12 * p[2], 0.9); }); c.globalCompositeOperation = 'source-over'; c.globalAlpha = 1; }
+      if ((k.tier || k.boosting) && !k.ghost) { var hx = Math.cos(k.a), hy = Math.sin(k.a), col = k.boosting ? '90,205,255' : ['', '70,190,255', '255,160,50', '190,90,255'][k.tier]; c.globalCompositeOperation = 'lighter'; if (k.boosting) { var fl = P(k.x - hx * 40, k.y - hy * 40, k.z + 5), long = 1 + 0.16 * Math.sin(t * 47) + 0.1 * Math.sin(t * 83 + k.x); c.globalAlpha = 0.95; P.turn(c, k.a, fl[2], fl[0], fl[1]); [-9, 9].forEach(function (s) { c.drawImage(flame().cv, -84 * long, s - 13, 88 * long, 26); }); P.back(c); }
+        [-12, 12].forEach(function (s) { var L = (k.boosting ? 46 : 40), p = P(k.x - hx * L - hy * s, k.y - hy * L + hx * s, k.z + 5); shine(c, col, p[0], p[1], (k.boosting ? 32 + 8 * Math.sin(t * 60) : 22) * p[2], 1); if (k.boosting) shine(c, '255,255,255', p[0] + hx * 8, p[1] + hy * 8, 12 * p[2], 0.9); }); c.globalCompositeOperation = 'source-over'; c.globalAlpha = 1; }
       A.drawCar(c, k, P, k.ghost ? (k.fade == null ? 0.42 : k.fade) : 1, W.night > 0.3); });
+
+    // sparks and rings, right on top of the cars they come from
+    if (fx.rings) fx.rings.forEach(function (q) { if (!near(q.x, q.y, q.r)) return; var p = P(q.x, q.y, 4), u = q.t / q.life; c.strokeStyle = 'rgba(' + q.c + ',' + (0.85 * (1 - u)).toFixed(3) + ')'; c.lineWidth = q.w * (1 - u * 0.7) * Z; c.beginPath(); c.arc(p[0], p[1], q.r * p[2], 0, TAU); c.stroke(); });
+    if (fx.sparks && fx.sparks.length) { var by = {}; fx.sparks.forEach(function (q) { if (!near(q.x, q.y, 20)) return; var p = P(q.x, q.y, q.z), l = 0.042 * p[2], to = by[q.c] || (by[q.c] = new Path2D()); to.moveTo(p[0], p[1]); to.lineTo(p[0] - q.vx * l - 1, p[1] - q.vy * l + q.vz * l * 0.4 + 1); }); c.lineCap = 'round'; for (k in by) { c.strokeStyle = 'rgba(' + k + ',.6)'; c.lineWidth = 7.5 * Z; c.stroke(by[k]); c.strokeStyle = 'rgba(255,255,255,.95)'; c.lineWidth = 2.6 * Z; c.stroke(by[k]); } c.lineCap = 'butt'; }
 
     // crowds, then tall things, farthest from the middle first
     S.stands.forEach(function (s) { if (near(s.x, s.y, s.r)) crowd(c, s, P, t, cars); });

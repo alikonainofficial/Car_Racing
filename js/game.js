@@ -17,6 +17,7 @@
   document.documentElement.style.setProperty('--ar', W / H);
 
   var pick = { track: 'coast-1', mode: 'race', level: 'gentle', car: 'comet', paint: 'crimson', ghost: 'best' };
+  var losses = {}; // in a row, for each track
   var G = null, auto = false, hudK = 1, detail = 2, fixed = false, clock = 0;
 
   // ------------------------------------------------------------------ controls
@@ -75,7 +76,7 @@
     G.cars.push(c); return c;
   }
   function addPlayer(name, car, paint, u, side, who) {
-    var c = addCar(name, car, paint, u, side); c.st = 0; c.who = who; c.player = true;
+    var c = addCar(name, car, paint, u, side); c.st = 0; c.who = who; c.player = true; c.shown = { place: 0, flip: -9, up: true, tank: 0, gain: -9, rush: 0 }; c.stats = { now: 0, drift: 0, near: 0, passes: 0, violet: false, last: false };
     G.players.push(c); G.cams.push({ x: c.x, y: c.y, lx: Math.cos(c.a) * 120, ly: Math.sin(c.a) * 120, zoom: 1 });
   }
 
@@ -132,7 +133,7 @@
     });
     if (G.rec && !p0.done || G.fresh) point(p0);
     PHYSICS.interact(G.cars, G.T);
-    G.cars.forEach(function (c) { EFFECTS.follow(G.fx, c); pose(c); c.events.forEach(function (e) { happened(c, e); }); });
+    G.cars.forEach(function (c) { EFFECTS.follow(G.fx, c); pose(c); c.events.forEach(function (e) { happened(c, e); }); if (c.player && !c.done && c.drift) c.stats.now += DT; });
     EFFECTS.age(G.fx);
     G.t += DT;
   }
@@ -166,12 +167,24 @@
       c.done = G.t + DT; G.order.push(c);
       if (G.mode !== 'trial') c.ghost = true; // it drives on, but blocks nobody
       if (c.player) { G.fresh = G.mode === 'trial'; say(c, G.mode === 'trial' ? c.done.toFixed(2) + ' s' : 'Finished ' + nth(G.order.length)); G.endAt = G.clock + 1.6; }
-    } else if (c.player) say(c, c.lap === G.laps - 1 ? 'Final lap' : 'Lap ' + (c.lap + 1));
+    } else if (c.player) { if (c.lap === G.laps - 1) { G.banner = { c: c, at: G.clock }; c.stats.last = place(c) === G.cars.length; } else say(c, 'Lap ' + (c.lap + 1)); }
+  }
+
+  // A finish that is about to be decided by less than a quarter of a second: 0.6 s of slow motion as the cars cross
+  function photo() {
+    if (G.photo || G.mode === 'trial') return;
+    var left = function (c) { return c.done ? 0 : (G.laps * G.T.len - c.dist) / Math.max(200, c.f); };
+    G.players.forEach(function (p) { if (p.done || left(p) > 0.3) return; G.cars.forEach(function (o) { if (o === p) return; var a = o.done ? o.done - G.t : left(o); if (Math.abs(a - left(p)) < 0.25 && Math.min(left(p), left(o)) < 0.1) { G.photo = G.clock; } }); });
   }
 
   function happened(c, e) {
-    EFFECTS.event(G.fx, c, e);
+    EFFECTS.event(G.fx, c, e, c.player && !c.done ? G.cams[G.players.indexOf(c)] : null);
     if (!c.player || c.done) return;
+    var s = c.stats;
+    if (e.type === 'drift') s.now = 0;
+    if (e.type === 'driftEnd' && e.tier) { s.drift = Math.max(s.drift, s.now); if (e.tier === 3) s.violet = true; }
+    if (e.type === 'pass') s.passes++; if (e.type === 'nearMiss') s.near++;
+    if (e.type === 'pass' || e.type === 'nearMiss' || (e.type === 'driftEnd' && e.tier)) c.shown.gain = G.clock;
     if (e.type === 'driftEnd' && e.tier) say(c, ['', 'Nice', 'Great', 'Perfect'][e.tier] + ' drift', ['', '#6fd0ff', '#ffb04a', '#d08aff'][e.tier]);
     if (e.type === 'nearMiss') say(c, 'Near miss!', '#8affc8');
   }
@@ -185,6 +198,7 @@
     if (!G || G.state === 'menu') return;
     G.clock += dt;
     if (G.count > 0) { waiting(dt); G.players.forEach(function (c, i) { follow(c, G.cams[i], dt); }); return; }
+    photo(); if (G.photo && !EFFECTS.calm()) { var since = G.clock - G.photo; if (since < 0.6) dt *= since < 0.45 ? 0.25 : 0.25 + (since - 0.45) / 0.15 * 0.75; }
     G.acc += dt;
     while (G.acc >= DT) { tick(); G.acc -= DT; }
     G.players.forEach(function (c, i) { follow(c, G.cams[i], dt); });
@@ -201,9 +215,13 @@
     var b = blend(c), sp = Math.hypot(c.vx, c.vy), k = Math.min(1, 620 / Math.max(1, sp)) * 0.40, e = 1 - Math.exp(-dt * 2.6);
     if (G.count > 0) { m.lx = Math.cos(c.a) * 120; m.ly = Math.sin(c.a) * 120; } // on the grid: show the lamps at the line
     else { m.lx += (c.vx * k - m.lx) * e; m.ly += (c.vy * k * 0.8 - m.ly) * e; }
-    var want = 1 - Math.min(1, sp / 640) * 0.20 - (c.boosting ? 0.03 : 0);
-    m.zoom += (want - m.zoom) * (1 - Math.exp(-dt * 1.6));
+    var want = 1 - Math.min(1, sp / 640) * 0.20 - (c.boosting ? 0.03 : 0) - (m.kick || 0) * 0.07, quick = m.kick > 0.2 ? 5 : 1.6;
+    if (EFFECTS.calm()) m.zoom = 0.9; else m.zoom += (want - m.zoom) * (1 - Math.exp(-dt * quick));
+    m.kick = Math.max(0, (m.kick || 0) - dt / 0.4); m.shake = Math.max(0, (m.shake || 0) - dt * 16);
     m.x = b.x + m.lx; m.y = b.y + m.ly;
+    // what the HUD shows runs a little behind the truth, so that a change can be seen
+    var s = c.shown, now = place(c); if (now !== s.place) { if (s.place && G.t > 1) { s.flip = G.clock; s.up = now < s.place; } s.place = now; }
+    s.tank += (c.tank - s.tank) * (1 - Math.exp(-dt * (c.tank < s.tank ? 30 : 5))); s.rush += ((c.boosting ? 1 : 0) - s.rush) * (1 - Math.exp(-dt * 7));
   }
 
   // If frames come too slowly, show less: first half the weather and smoke, then no glows.
@@ -226,7 +244,9 @@
     if (gh) { var q = G.players[0]; cars.unshift({ x: gh.x, y: gh.y, z: 0, a: gh.a, shape: G.ghost.car, paint: G.ghost.paint, ghost: true, fade: 0.5 * Math.min(1, Math.max(0, (Math.hypot(gh.x - q.x, gh.y - q.y) - 14) / 70)) }); }
     G.players.forEach(function (p, i) {
       var v = view(i), cam = { x: G.cams[i].x, y: G.cams[i].y, zoom: G.cams[i].zoom };
+      if (G.cams[i].shake > 0 && !Arcade.isPaused()) { var q = G.cams[i].shake / cam.zoom; cam.x += Math.sin(G.clock * 91) * q; cam.y += Math.cos(G.clock * 77) * q; }
       SCENE.clampCam(G.T, cam, v); G.fx.race = G.t; G.fx.count = G.count; G.fx.go = G.clock - G.go; SCENE.draw(c, v, cam, G.T, cars, clock, G.fx, detail);
+      if (G.state === 'race') EFFECTS.lines(c, v, p, p.shown.rush, clock);
       if (G.state !== 'menu') hud(c, v, p);
     });
     if (G.state !== 'menu') map(c);
@@ -241,7 +261,9 @@
   function hud(c, v, p) {
     var k = hudK, x = v.x + 24, r = v.x + v.w - 24;
     if (G.mode !== 'trial') {
-      var s = String(place(p)); text(c, s, x, 22 + 50 * k, 62 * k, '#ffd58a');
+      // the number turns over like a sign when the place changes
+      var turn = Math.min(1, (G.clock - p.shown.flip) / 0.32), col = turn >= 1 ? '#ffd58a' : p.shown.up ? '#8affc8' : '#ff8f7a', squeeze = EFFECTS.calm() ? 1 : Math.max(0.08, Math.abs(Math.cos(turn * Math.PI)));
+      c.save(); c.translate(0, 22 + 28 * k); c.scale(1, squeeze); text(c, String(p.shown.place || place(p)), x, 22 * k, 62 * k, col); c.restore();
       text(c, '/' + G.cars.length, x + 40 * k, 22 + 50 * k, 26 * k, '#f4efe6');
       text(c, 'Lap ' + Math.min(G.laps, p.lap + 1) + '/' + G.laps, x, 22 + 80 * k, 22 * k, '#f4efe6');
     }
@@ -254,11 +276,23 @@
     var bw = 268 * Math.min(k, 1.25), bx = v.x + v.w / 2 - bw / 2 - (portrait ? 60 : 0), by = H - 44;
     c.fillStyle = 'rgba(18,12,30,.7)'; c.beginPath(); c.roundRect(bx, by, bw, 22, 11); c.fill();
     c.fillStyle = p.boosting ? '#fff' : p.tank >= PHYSICS.TANK_MIN ? '#5fd6ff' : '#4a6a8a'; c.beginPath(); c.roundRect(bx + 4, by + 4, Math.max(14, (bw - 8) * p.tank), 14, 7); c.fill();
+    var fresh = 1 - (G.clock - p.shown.gain) / 0.7; // the part just won shines, and the whole bar jumps
+    if (p.tank > p.shown.tank + 0.004) { c.fillStyle = '#8affc8'; c.fillRect(bx + 4 + (bw - 8) * p.shown.tank, by + 4, (bw - 8) * (p.tank - p.shown.tank), 14); }
+    if (fresh > 0) { c.strokeStyle = 'rgba(138,255,200,' + fresh.toFixed(2) + ')'; c.lineWidth = 3; var g = (1 - fresh) * 8; c.beginPath(); c.roundRect(bx - g, by - g, bw + g * 2, 22 + g * 2, 11 + g); c.stroke(); }
     var mid = v.x + v.w / 2, big = portrait ? 250 : 132, low = Math.sin(p.a) < -0.4 ? H - 96 : big; // on the side the cars are not heading for
     if (G.count > 0) { text(c, String(Math.ceil(G.count)), mid, low, 110, '#ffd58a', 'center'); return; }
     if (G.clock - G.go < 0.7) text(c, 'Go!', mid, low, 100, '#8affc8', 'center');
     if (p.wrong > 0.6) { text(c, 'Wrong way', mid, big, 54, '#ff8f7a', 'center'); return; }
-    if (G.clock - G.go >= 0.7 && G.state === 'race') G.msgs.forEach(function (m) { if (m.c === p && (G.clock - m.at < 1.2 || p.done)) text(c, m.text, v.x + v.w / 2, portrait ? 22 + 126 * k : 64, 38 * k, m.col, 'center'); });
+    var my = portrait ? 22 + 142 * k : 64, b = G.banner && G.banner.c === p ? G.clock - G.banner.at : 9;
+    if (b < 1.9 && G.state === 'race') { banner(c, mid, my, k * (v.w < 700 ? 0.8 : 1), 'Final lap', b); return; }
+    if (G.clock - G.go >= 0.7 && G.state === 'race') G.msgs.forEach(function (m) { var a = G.clock - m.at; if (m.c !== p || (a > 1.2 && !p.done)) return;
+      var big = EFFECTS.calm() ? 1 : a < 0.14 ? 0.6 + a / 0.14 * 0.5 : Math.max(1, 1.1 - (a - 0.14) * 1.2); c.save(); c.globalAlpha = p.done ? 1 : Math.min(1, (1.2 - a) / 0.25); c.translate(mid, my); c.scale(big, big); text(c, m.text, 0, 0, 38 * k, m.col, 'center'); c.restore(); });
+  }
+  // A ribbon with checkered ends that slides in and out
+  function banner(c, x, y, k, s, t) {
+    var slide = EFFECTS.calm() ? 0 : t < 0.2 ? Math.pow(1 - t / 0.2, 2) : t > 1.6 ? Math.pow((t - 1.6) / 0.3, 2) : 0, w = 330 * k, h = 54 * k, i, j, q = h / 4; c.save(); c.translate(x, y - 14 * k - slide * 150); c.fillStyle = 'rgba(18,12,30,.88)'; c.fillRect(-w / 2, -h / 2, w, h);
+    for (i = 0; i < 3; i++) for (j = 0; j < 4; j++) { c.fillStyle = (i + j) % 2 ? '#fbf7ee' : '#1b1b26'; c.fillRect(-w / 2 + i * q, -h / 2 + j * q, q, q); c.fillRect(w / 2 - (i + 1) * q, -h / 2 + j * q, q, q); }
+    text(c, s, 0, 12 * k, 36 * k, '#ffd58a', 'center'); c.restore();
   }
   function map(c) {
     var T = G.T, b = T.box, k = Math.min(170 / (b[2] - b[0]), 120 / (b[3] - b[1])), ox = W - 24 - (b[2] - b[0]) * k, oy = H - 24 - (b[3] - b[1]) * k;
@@ -294,10 +328,23 @@
       lines.push(G.medal ? GHOST.MEDALS[G.medal - 1].name + ' medal' : 'No medal yet');
       if (G.record && G.best) lines.push('New best, by ' + (G.best.time - p.done).toFixed(2) + ' s'); else if (G.record) lines.push('Your first lap here'); else lines.push(signed(p.done - G.best.time) + ' s against your best');
       if (G.medal < 4) lines.push(GHOST.MEDALS[G.medal].name + ' is ' + (p.done - G.T.def.medals[G.medal]).toFixed(2) + ' s away');
-    } else lines = G.cars.slice().sort(function (a, b) { return place(a) - place(b); }).map(function (c, i) { return (i + 1) + '. ' + c.name + '  ' + (c.done ? c.done.toFixed(2) : 'still racing'); });
+    } else { lines = [gap(p), best(p)].filter(Boolean).concat(G.cars.slice().sort(function (a, b) { return place(a) - place(b); }).map(function (c, i) { return (i + 1) + '. ' + c.name + '  ' + (c.done ? c.done.toFixed(2) : 'still racing'); }));
+      losses[G.T.id] = place(p) === 1 ? 0 : (losses[G.T.id] || 0) + 1; }
+    var rows = [{ label: 'Again', main: true, go: start }];
+    if (G.mode === 'race' && G.level !== 'gentle' && losses[G.T.id] >= 2) rows.push({ label: 'Race Gentle rivals', go: function () { pick.level = 'gentle'; start(); } });
+    rows.push({ label: 'Menu', go: showMenu });
     document.body.classList.add('cr-menu'); UI.announce(title);
     UI.menu({ kicker: G.T.name, title: title, lines: lines, keys: { KeyR: start }, backKey: 'KeyM', back: showMenu,
-      rows: [{ label: 'Again', main: true, go: start }, { label: 'Menu', go: showMenu }] });
+      rows: rows });
+  }
+  // The result names the gap, and the best thing you did
+  function gap(p) {
+    var n = place(p), o = G.cars.filter(function (c) { return place(c) === (n === 1 ? 2 : n - 1); })[0]; if (!o) return '';
+    var t = o.done ? o.done : G.t + (G.laps * G.T.len - o.dist) / Math.max(250, o.f), d = Math.abs(t - p.done); // not in yet: as it looks now
+    return (o.done ? '' : 'about ') + (d < 1 ? d.toFixed(2) : d.toFixed(1)) + ' s ' + (n === 1 ? 'ahead of ' : 'behind ') + o.name;
+  }
+  function best(p) {
+    var s = p.stats; if (s.near >= 3) return s.near + ' near misses'; if (s.drift >= 0.9) return 'Longest drift: ' + s.drift.toFixed(1) + ' s'; if (s.passes >= 2) return s.passes + ' cars passed'; if (s.near) return 'A near miss, and you kept it'; return s.drift ? 'Longest drift: ' + s.drift.toFixed(1) + ' s' : '';
   }
   function onPause(p) {
     if (!p) return;
@@ -316,10 +363,19 @@
   addEventListener('resize', turned); fit();
   try { var kept = JSON.parse(sessionStorage.getItem('racing.pick')); sessionStorage.removeItem('racing.pick'); if (kept && TRACKS.list.some(function (d) { return d.id === kept.track; })) for (var kk in pick) pick[kk] = kept[kk] || pick[kk]; } catch (e) { /* nothing kept */ }
 
-  // For tests: CarRacing.goto('snow-1', 'trial'), CarRacing.auto(true), CarRacing.run(10), CarRacing.debug()
+  // Show one effect now: tier1..3, drift1..3, boost, pad, nearMiss, pass, lose, wall, bump, land, final, photo, wrong
+  function show(what) {
+    var p = G.players[0], n = +what.slice(-1) || 0, o = G.cars.filter(function (c) { return c !== p; })[0] || p, kind = n ? what.slice(0, -1) : what;
+    if (kind === 'final') G.banner = { c: p, at: G.clock }; else if (kind === 'photo') G.photo = G.clock; else if (kind === 'wrong') p.wrong = 1; else if (kind === 'lose') { p.shown.flip = G.clock; p.shown.up = false; }
+    else { if (kind === 'nearMiss' || kind === 'pass') p.tank = Math.min(1, p.tank + 0.17); if (kind === 'pass') { p.shown.flip = G.clock; p.shown.up = true; } if (kind === 'land') p.squash = 1; if (kind === 'boost') p.burst = 1; if (kind === 'drift') p.burst = PHYSICS.BURST[n]; p.scrape = 0;
+      happened(p, { type: kind === 'tier' ? 'spark' : kind === 'drift' ? 'driftEnd' : kind, tier: n, hit: 300, other: o }); }
+  }
+
+  // For tests: CarRacing.goto('snow-1', 'trial'), CarRacing.auto(true), CarRacing.run(10), CarRacing.show('photo'), CarRacing.debug()
   window.CarRacing = {
     debug: function () { return G; },
     goto: function (track, mode, level, wait) { pick.track = track; if (mode) pick.mode = mode; if (level) pick.level = level; start(); G.count = wait || 0; G.go = -9; return G; },
+    show: show,
     auto: function (v) { auto = !!v; },
     frame: function (c) { draw(c, 0); },
     detail: function (d) { if (d != null) { detail = d; fixed = true; } return detail; },
